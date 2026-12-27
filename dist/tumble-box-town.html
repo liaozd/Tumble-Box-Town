@@ -1,0 +1,2407 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>不碎点心铺</title>
+<style>
+html,body{margin:0;padding:0;height:100%;background:#f7e8d0;overflow:hidden;overscroll-behavior:none}
+canvas{display:block;touch-action:none;-webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+/* ==== game/core/shapes.js ==== */
+/* 拼块定义：格坐标、归一化、旋转与去重后的朝向。
+ * 拼块只能旋转、不能翻转。
+ * 只有九种基本点心：小方糕 1×1、中方糕 2×2、大方糕 3×3、中圆饼 2×2、
+ * 大圆饼 3×3 去四角、长条 1×2 / 1×3 / 1×4、长方 2×3。
+ * 大圆饼的四角是空格，只能由小方糕填满。 */
+(function () {
+  'use strict';
+
+  // 每种拼块的基础朝向（rot 0），坐标为 [行, 列]
+  const CELLS = {
+    S1: [[0, 0]],
+    I2: [[0, 0], [0, 1]],
+    I3: [[0, 0], [0, 1], [0, 2]],
+    I4: [[0, 0], [0, 1], [0, 2], [0, 3]],
+    O:  [[0, 0], [0, 1], [1, 0], [1, 1]],
+    S3: [[0, 0], [0, 1], [0, 2], [1, 0], [1, 1], [1, 2], [2, 0], [2, 1], [2, 2]],
+    R2: [[0, 0], [0, 1], [1, 0], [1, 1]],
+    R3: [[0, 1], [1, 0], [1, 1], [1, 2], [2, 1]],
+    L6: [[0, 0], [0, 1], [0, 2], [1, 0], [1, 1], [1, 2]],
+  };
+
+  // 泛化品类名，全部为原创造型。kind 决定绘制轮廓
+  const PASTRY = {
+    S1: { name: '小方糕', kind: 'square' },
+    I2: { name: '短条', kind: 'bar' },
+    I3: { name: '长条', kind: 'bar' },
+    I4: { name: '长条酥', kind: 'bar' },
+    O:  { name: '中方糕', kind: 'square' },
+    S3: { name: '大方糕', kind: 'square' },
+    R2: { name: '中圆饼', kind: 'round' },
+    R3: { name: '大圆饼', kind: 'round' },
+    L6: { name: '长方糕', kind: 'rect' },
+  };
+
+  function normalize(cells) {
+    const mr = Math.min.apply(null, cells.map(function (c) { return c[0]; }));
+    const mc = Math.min.apply(null, cells.map(function (c) { return c[1]; }));
+    return cells
+      .map(function (c) { return [c[0] - mr, c[1] - mc]; })
+      .sort(function (a, b) { return a[0] - b[0] || a[1] - b[1]; });
+  }
+
+  function keyOf(cells) {
+    return cells.map(function (c) { return c[0] + ',' + c[1]; }).join(';');
+  }
+
+  // 顺时针旋转 90° 并归一化
+  function rotateCW(cells) {
+    return normalize(cells.map(function (c) { return [c[1], -c[0]]; }));
+  }
+
+  function bounds(cells) {
+    let w = 0;
+    let h = 0;
+    cells.forEach(function (c) {
+      if (c[0] + 1 > h) h = c[0] + 1;
+      if (c[1] + 1 > w) w = c[1] + 1;
+    });
+    return { w: w, h: h };
+  }
+
+  const TYPES = Object.keys(CELLS);
+  // 去重后的朝向列表，rot 即其下标
+  const ORI = {};
+  TYPES.forEach(function (t) {
+    const list = [];
+    const seen = {};
+    let cur = normalize(CELLS[t]);
+    for (let i = 0; i < 4; i++) {
+      const k = keyOf(cur);
+      if (!seen[k]) {
+        seen[k] = true;
+        list.push(cur);
+      }
+      cur = rotateCW(cur);
+    }
+    ORI[t] = list;
+  });
+
+  function cellsAt(type, rot) {
+    const list = ORI[type];
+    const n = list.length;
+    return list[((rot % n) + n) % n];
+  }
+
+  function rotCount(type) {
+    return ORI[type].length;
+  }
+
+  function size(type) {
+    return CELLS[type].length;
+  }
+
+  function kindOf(type) {
+    return PASTRY[type] ? PASTRY[type].kind : 'square';
+  }
+
+  // 任意朝向下包围盒的较大边长，用于排托盘槽位
+  function maxSpan(type) {
+    let m = 0;
+    ORI[type].forEach(function (cells) {
+      const b = bounds(cells);
+      m = Math.max(m, b.w, b.h);
+    });
+    return m;
+  }
+
+  const api = { CELLS: CELLS, PASTRY: PASTRY, TYPES: TYPES, ORI: ORI, normalize: normalize, rotateCW: rotateCW, bounds: bounds, cellsAt: cellsAt, rotCount: rotCount, size: size, kindOf: kindOf, maxSpan: maxSpan, keyOf: keyOf };
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+  if (typeof globalThis !== 'undefined') Object.assign(globalThis.TBT = globalThis.TBT || {}, { Shapes: api });
+})();
+
+</script>
+<script>
+/* ==== game/core/board.js ==== */
+/* 盘面：格子占用、卡槽、放置合法性。纯逻辑，不依赖任何平台能力。 */
+(function () {
+  'use strict';
+  const Shapes = (typeof module !== 'undefined' && module.exports) ? require('./shapes.js') : globalThis.TBT.Shapes;
+
+  const EMPTY = -1;
+  const BLOCKED = -2;
+
+  function create(w, h, holes) {
+    const occ = new Int16Array(w * h).fill(EMPTY);
+    (holes || []).forEach(function (c) { occ[c[0] * w + c[1]] = BLOCKED; });
+    return { w: w, h: h, occ: occ };
+  }
+
+  function idx(b, r, c) {
+    return r * b.w + c;
+  }
+
+  function inside(b, r, c) {
+    return r >= 0 && c >= 0 && r < b.h && c < b.w;
+  }
+
+  function canPlace(b, cells) {
+    for (let i = 0; i < cells.length; i++) {
+      if (b.occ[cells[i]] !== EMPTY) return false;
+    }
+    return true;
+  }
+
+  // 以 (row, col) 为包围盒左上角放置 type/rot，返回格下标数组；放不下返回 null
+  function fits(b, type, rot, row, col) {
+    const cs = Shapes.cellsAt(type, rot);
+    const cells = [];
+    for (let i = 0; i < cs.length; i++) {
+      const r = row + cs[i][0];
+      const c = col + cs[i][1];
+      if (!inside(b, r, c)) return null;
+      const k = idx(b, r, c);
+      if (b.occ[k] !== EMPTY) return null;
+      cells.push(k);
+    }
+    return cells;
+  }
+
+  // 只算格下标、不检查占用（用于已落位的拼块自己的格子）
+  function cellsOf(b, type, rot, row, col) {
+    const cs = Shapes.cellsAt(type, rot);
+    const cells = [];
+    for (let i = 0; i < cs.length; i++) {
+      const r = row + cs[i][0];
+      const c = col + cs[i][1];
+      if (!inside(b, r, c)) return null;
+      cells.push(idx(b, r, c));
+    }
+    return cells;
+  }
+
+  function place(b, pieceIndex, cells) {
+    for (let i = 0; i < cells.length; i++) b.occ[cells[i]] = pieceIndex;
+  }
+
+  function clear(b, cells) {
+    for (let i = 0; i < cells.length; i++) b.occ[cells[i]] = EMPTY;
+  }
+
+  function hasAnyPlacement(b, type) {
+    const oris = Shapes.ORI[type];
+    for (let o = 0; o < oris.length; o++) {
+      const cs = oris[o];
+      const bd = Shapes.bounds(cs);
+      for (let r = 0; r <= b.h - bd.h; r++) {
+        for (let c = 0; c <= b.w - bd.w; c++) {
+          if (fits(b, type, o, r, c)) return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  function emptyCount(b) {
+    let n = 0;
+    for (let i = 0; i < b.occ.length; i++) if (b.occ[i] === EMPTY) n++;
+    return n;
+  }
+
+  function cellCount(b) {
+    let n = 0;
+    for (let i = 0; i < b.occ.length; i++) if (b.occ[i] !== BLOCKED) n++;
+    return n;
+  }
+
+  function snapshot(b) {
+    return Int16Array.from(b.occ);
+  }
+
+  const api = { EMPTY: EMPTY, BLOCKED: BLOCKED, create: create, idx: idx, inside: inside, canPlace: canPlace, fits: fits, cellsOf: cellsOf, place: place, clear: clear, hasAnyPlacement: hasAnyPlacement, emptyCount: emptyCount, cellCount: cellCount, snapshot: snapshot };
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+  if (typeof globalThis !== 'undefined') Object.assign(globalThis.TBT = globalThis.TBT || {}, { Board: api });
+})();
+
+</script>
+<script>
+/* ==== game/core/solver.js ==== */
+/* 精确覆盖求解器：显式栈、可分段执行，外加三档死局判定。纯逻辑。 */
+(function () {
+  'use strict';
+  const Shapes = (typeof module !== 'undefined' && module.exports) ? require('./shapes.js') : globalThis.TBT.Shapes;
+  const Board = (typeof module !== 'undefined' && module.exports) ? require('./board.js') : globalThis.TBT.Board;
+
+  const DEFAULT_NODE_CAP = 400000;
+
+  // 创建一次可暂停的搜索。counts: { 拼块类型: 剩余数量 }
+  function createSearch(b, counts, opts) {
+    opts = opts || {};
+    const nodeCap = opts.nodeCap == null ? DEFAULT_NODE_CAP : opts.nodeCap;
+    const maxSol = opts.maxSolutions == null ? 1 : opts.maxSolutions;
+    const w = b.w;
+    const h = b.h;
+    const N = w * h;
+    // 1 表示已占用或卡槽
+    const occ = new Uint8Array(N);
+    for (let i = 0; i < N; i++) occ[i] = b.occ[i] === Board.EMPTY ? 0 : 1;
+
+    const types = Object.keys(counts).filter(function (t) { return counts[t] > 0; });
+    const cnt = new Int16Array(types.length);
+    const sizes = new Int16Array(types.length);
+    types.forEach(function (t, i) { cnt[i] = counts[t]; sizes[i] = Shapes.size(t); });
+
+    const stamp = new Int32Array(N);
+    let gen = 0;
+
+    function firstEmpty() {
+      for (let i = 0; i < N; i++) if (!occ[i]) return i;
+      return -1;
+    }
+
+    // 剪枝：每个空白连通区域的面积都必须能由剩余拼块的格数凑出
+    function areaFeasible() {
+      const reach = [true]; // reach[n]：n 个格子能否被凑出
+      for (let i = 0; i < types.length; i++) {
+        for (let k = 0; k < cnt[i]; k++) {
+          for (let s = reach.length - 1; s >= 0; s--) {
+            if (reach[s] && !reach[s + sizes[i]]) reach[s + sizes[i]] = true;
+          }
+        }
+      }
+      gen++;
+      for (let i = 0; i < N; i++) {
+        if (occ[i] || stamp[i] === gen) continue;
+        let area = 0;
+        const st = [i];
+        stamp[i] = gen;
+        while (st.length) {
+          const j = st.pop();
+          area++;
+          const r = (j / w) | 0;
+          const c = j % w;
+          if (r > 0 && !occ[j - w] && stamp[j - w] !== gen) { stamp[j - w] = gen; st.push(j - w); }
+          if (r < h - 1 && !occ[j + w] && stamp[j + w] !== gen) { stamp[j + w] = gen; st.push(j + w); }
+          if (c > 0 && !occ[j - 1] && stamp[j - 1] !== gen) { stamp[j - 1] = gen; st.push(j - 1); }
+          if (c < w - 1 && !occ[j + 1] && stamp[j + 1] !== gen) { stamp[j + 1] = gen; st.push(j + 1); }
+        }
+        if (area >= reach.length || !reach[area]) return false;
+      }
+      return true;
+    }
+
+    // 枚举所有能覆盖空格 i 的放置方案
+    function candidates(i) {
+      const r = (i / w) | 0;
+      const c = i % w;
+      const out = [];
+      for (let t = 0; t < types.length; t++) {
+        if (!cnt[t]) continue;
+        const oris = Shapes.ORI[types[t]];
+        for (let o = 0; o < oris.length; o++) {
+          const cs = oris[o];
+          for (let k = 0; k < cs.length; k++) {
+            // 让拼块的第 k 格落在 i 上
+            const r0 = r - cs[k][0];
+            const c0 = c - cs[k][1];
+            const cells = [];
+            let ok = true;
+            for (let m = 0; m < cs.length; m++) {
+              const rr = r0 + cs[m][0];
+              const cc = c0 + cs[m][1];
+              if (rr < 0 || cc < 0 || rr >= h || cc >= w || occ[rr * w + cc]) { ok = false; break; }
+              cells.push(rr * w + cc);
+            }
+            if (ok) out.push({ t: t, o: o, cells: cells });
+          }
+        }
+      }
+      return out;
+    }
+
+    const stack = [];
+    const search = {
+      nodes: 0,
+      count: 0,
+      status: 'running', // running | solvable | counted | unsolvable | unknown
+      solution: null,
+    };
+
+    function apply(cand) {
+      cnt[cand.t]--;
+      for (let i = 0; i < cand.cells.length; i++) occ[cand.cells[i]] = 1;
+    }
+
+    function undo(cand) {
+      cnt[cand.t]++;
+      for (let i = 0; i < cand.cells.length; i++) occ[cand.cells[i]] = 0;
+    }
+
+    function pushFrame(i) {
+      stack.push({ k: 0, cands: candidates(i), placed: null });
+    }
+
+    function collect() {
+      const sol = [];
+      for (let i = 0; i < stack.length; i++) {
+        const p = stack[i].placed;
+        sol.push({ type: types[p.t], rot: p.o, cells: p.cells.slice() });
+      }
+      return sol;
+    }
+
+    const root = firstEmpty();
+    if (root < 0) {
+      search.status = 'solvable';
+      search.solution = [];
+    } else if (!areaFeasible()) {
+      search.status = 'unsolvable';
+    } else {
+      pushFrame(root);
+    }
+
+    // 最多推进 maxNodes 个节点后返回，可反复调用直到 status 不再是 running
+    search.step = function (maxNodes) {
+      const limit = search.nodes + (maxNodes == null ? 4000 : maxNodes);
+      while (search.status === 'running') {
+        if (search.nodes >= nodeCap) { search.status = 'unknown'; break; }
+        if (search.nodes >= limit) break;
+        const f = stack[stack.length - 1];
+        if (f.placed) { undo(f.placed); f.placed = null; }
+        if (f.k >= f.cands.length) {
+          stack.pop();
+          if (!stack.length) {
+            search.status = search.count > 0 ? 'counted' : 'unsolvable';
+          }
+          continue;
+        }
+        const cand = f.cands[f.k++];
+        apply(cand);
+        f.placed = cand;
+        search.nodes++;
+        const i = firstEmpty();
+        if (i < 0) {
+          search.count++;
+          if (search.count >= maxSol) {
+            search.status = 'solvable';
+            search.solution = collect();
+            break;
+          }
+          continue; // 继续数解：下一轮循环会撤销并尝试下一个候选
+        }
+        if (areaFeasible()) pushFrame(i);
+        // 面积不可凑时直接剪枝，下一轮循环会撤销
+      }
+      return search.status;
+    };
+
+    return search;
+  }
+
+  // 同步求解到底。返回 { status, count, solution }
+  function solveSync(b, counts, opts) {
+    const s = createSearch(b, counts, opts);
+    while (s.status === 'running') s.step(50000);
+    return { status: s.status, count: s.count, solution: s.solution, nodes: s.nodes };
+  }
+
+  // 前两档即时判定：硬卡住、面积不可凑。都不命中返回 null
+  function quickCheck(b, counts) {
+    const types = Object.keys(counts).filter(function (t) { return counts[t] > 0; });
+    if (!types.length) return null;
+    let any = false;
+    for (let i = 0; i < types.length && !any; i++) {
+      if (Board.hasAnyPlacement(b, types[i])) any = true;
+    }
+    if (!any) return { status: 'unsolvable', tier: 'hard' };
+
+    const sb = { w: b.w, h: b.h, occ: b.occ };
+    const probe = createSearch(sb, counts, { nodeCap: 0 });
+    if (probe.status === 'unsolvable') return { status: 'unsolvable', tier: 'area' };
+    return null;
+  }
+
+  // 统一入口：即时能定的直接返回，否则返回一个待推进的 solver 档结果
+  function analyze(b, counts, opts) {
+    const quick = quickCheck(b, counts);
+    if (quick) return quick;
+    return { status: 'running', tier: 'solver', search: createSearch(b, counts, opts) };
+  }
+
+  const api = { createSearch: createSearch, solveSync: solveSync, quickCheck: quickCheck, analyze: analyze, DEFAULT_NODE_CAP: DEFAULT_NODE_CAP };
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+  if (typeof globalThis !== 'undefined') Object.assign(globalThis.TBT = globalThis.TBT || {}, { Solver: api });
+})();
+
+</script>
+<script>
+/* ==== game/core/levels.js ==== */
+/* 10 个订单。参考解中一个字母代表一块点心，# 为卡槽。
+ * 参考解已用脚本验证：格子覆盖完整、每个字母都是对应拼块的旋转、格数守恒、可拼满。
+ * startRot 是托盘上的初始朝向下标（0 为横放）。
+ * 一块小方糕 = 一格；大圆饼占 3×3 去四角，四角由小方糕填满。 */
+(function () {
+  'use strict';
+
+  const LEVELS = [
+    {
+      id: 'o01', teach: 'drag',
+      customer: { name: '邻居王奶奶', want: '给小孙女带的', praise: '板正！比你爷爷当年码得还好' },
+      tiling: ['AAB', 'AAB'], pieces: { A: 'O', B: 'I2' }, startRot: { B: 1 },
+    },
+    {
+      id: 'o02', teach: 'tuck',
+      customer: { name: '拼单同事', want: '下午茶拼单，一人一块，少一块要打架', praise: '严丝合缝，全组投来羡慕的目光' },
+      tiling: ['ACB', 'CCC', 'DCE'], pieces: { A: 'S1', B: 'S1', C: 'R3', D: 'S1', E: 'S1' },
+    },
+    {
+      id: 'o03', teach: 'rotate',
+      customer: { name: '领导', want: '给部门团建的，碎了显得我不靠谱', praise: '领导点头了，年终奖保住一半' },
+      tiling: ['AAAB', 'AAAB', 'AAAB', 'CCDD'], pieces: { A: 'S3', B: 'I3', C: 'I2', D: 'I2' },
+    },
+    {
+      id: 'o04',
+      customer: { name: '健身教练', want: '练后碳水，多一点少一点都不行', praise: '热量精确到块，教练沉默了' },
+      tiling: ['AAAB', 'AAAB', 'DCCC', 'DCCC'], pieces: { A: 'L6', B: 'I2', C: 'L6', D: 'I2' },
+    },
+    {
+      id: 'o05',
+      customer: { name: '丈母娘', want: '第一次上门，你懂的', praise: '这匣子稳得像你的态度' },
+      tiling: ['AABBC', 'AABBC', 'DDEEE', 'DDEEE', 'FFGGG'], pieces: { A: 'R2', B: 'R2', C: 'I2', D: 'R2', E: 'L6', F: 'I2', G: 'I3' },
+    },
+    {
+      id: 'o06',
+      customer: { name: '室友', want: '说好平摊的，谁也别多拿', praise: '零空隙，公平得让人想哭' },
+      tiling: ['ABCDD', 'BBBDD', 'EBFDD', 'GGGHH', 'GGGHH'], pieces: { A: 'S1', B: 'R3', C: 'S1', D: 'L6', E: 'S1', F: 'S1', G: 'L6', H: 'R2' },
+    },
+    {
+      id: 'o07',
+      customer: { name: '相亲对象', want: '网友面基，带点京味儿', praise: '没掉一块渣，第一印象稳了' },
+      tiling: ['ACCCB', 'ACCCB', 'ADDDB', 'ADDDB', 'EEEFF'], pieces: { A: 'I4', B: 'I4', C: 'L6', D: 'L6', E: 'I3', F: 'I2' },
+    },
+    {
+      id: 'o08',
+      customer: { name: '房东', want: '下个月……你懂的', praise: '提得稳，住得也稳' },
+      tiling: ['AAABB', 'AAABB', 'CC#DD', 'CCEEE', 'FFEEE'], pieces: { A: 'L6', B: 'R2', C: 'R2', D: 'I2', E: 'L6', F: 'I2' },
+    },
+    {
+      id: 'o09',
+      customer: { name: '前同事', want: '十年没见，压压惊', praise: '一路颠簸一块没碎，你这十年过得挺稳' },
+      tiling: ['AAABFC', 'AAAFFF', 'AAADFE', 'GGHHII', 'GGHHII', 'GGHHII'], pieces: { A: 'S3', B: 'S1', C: 'S1', D: 'S1', E: 'S1', F: 'R3', G: 'L6', H: 'L6', I: 'L6' },
+    },
+    {
+      id: 'o10',
+      customer: { name: '自己', want: '打工人，也该吃点好的', praise: '这一盒，是你自己码的人生' },
+      tiling: ['AAABCDE', 'AAACCCE', 'AAAFCGE', 'HHH#III', 'HHHJIII', 'KKKJLLL', 'KKKJLLL'],
+      pieces: { A: 'S3', B: 'S1', C: 'R3', D: 'S1', E: 'I3', F: 'S1', G: 'S1', H: 'L6', I: 'L6', J: 'I3', K: 'L6', L: 'L6' },
+    },
+  ];
+
+  if (typeof module !== 'undefined' && module.exports) module.exports = { LEVELS: LEVELS };
+  if (typeof globalThis !== 'undefined') Object.assign(globalThis.TBT = globalThis.TBT || {}, { LEVELS: LEVELS });
+})();
+
+</script>
+<script>
+/* ==== game/core/rules.js ==== */
+/* 回合规则：命令栈与撤销、返工与提示计数、完成状态、星级。纯逻辑。 */
+(function () {
+  'use strict';
+  const Board = (typeof module !== 'undefined' && module.exports) ? require('./board.js') : globalThis.TBT.Board;
+  const Shapes = (typeof module !== 'undefined' && module.exports) ? require('./shapes.js') : globalThis.TBT.Shapes;
+
+  const MAX_LEVEL = 10;
+
+  function holesOf(level) {
+    const holes = [];
+    level.tiling.forEach(function (row, r) {
+      for (let c = 0; c < row.length; c++) if (row[c] === '#') holes.push([r, c]);
+    });
+    return holes;
+  }
+
+  function dims(level) {
+    return { w: level.tiling[0].length, h: level.tiling.length };
+  }
+
+  function createGame(level, index) {
+    const d = dims(level);
+    const letters = Object.keys(level.pieces).sort();
+    const pieces = letters.map(function (L, i) {
+      return { i: i, letter: L, type: level.pieces[L], rot: (level.startRot && level.startRot[L]) || 0, pos: null };
+    });
+    return {
+      level: level,
+      index: index || 0,
+      board: Board.create(d.w, d.h, holesOf(level)),
+      pieces: pieces,
+      rework: 0,
+      hints: 0,
+      history: [],
+    };
+  }
+
+  function cellsOfPiece(g, p) {
+    return Board.cellsOf(g.board, p.type, p.rot, p.pos.row, p.pos.col);
+  }
+
+  function placedCount(g) {
+    let n = 0;
+    g.pieces.forEach(function (p) { if (p.pos) n++; });
+    return n;
+  }
+
+  function isComplete(g) {
+    return placedCount(g) === g.pieces.length;
+  }
+
+  function canUndo(g) {
+    return g.history.length > 0;
+  }
+
+  // 剩余未放拼块按类型计数
+  function remaining(g) {
+    const counts = {};
+    g.pieces.forEach(function (p) {
+      if (!p.pos) counts[p.type] = (counts[p.type] || 0) + 1;
+    });
+    return counts;
+  }
+
+  function put(g, p, row, col) {
+    const cells = Board.fits(g.board, p.type, p.rot, row, col);
+    if (!cells) return false;
+    p.pos = { row: row, col: col };
+    Board.place(g.board, p.i, cells);
+    return true;
+  }
+
+  function takeOff(g, p) {
+    Board.clear(g.board, cellsOfPiece(g, p));
+    p.pos = null;
+  }
+
+  // 拖拽过程中临时拿起已放点心：不进命令栈、不计返工
+  function pickup(g, pieceIndex) {
+    const p = g.pieces[pieceIndex];
+    if (!p.pos) return null;
+    const was = { row: p.pos.row, col: p.pos.col, rot: p.rot };
+    takeOff(g, p);
+    return was;
+  }
+
+  // 放回原位（拖拽失败或被中断时），不计返工
+  function restore(g, pieceIndex, row, col, rot) {
+    const p = g.pieces[pieceIndex];
+    if (p.pos) return false;
+    p.rot = rot;
+    return put(g, p, row, col);
+  }
+
+  // 把托盘上的点心放进盒子。首次放置不计返工
+  function place(g, pieceIndex, row, col) {
+    const p = g.pieces[pieceIndex];
+    if (p.pos) return false;
+    if (!put(g, p, row, col)) return false;
+    g.history.push({ kind: 'place', piece: p.i, prev: null });
+    return true;
+  }
+
+  // 挪动已落位的点心；放回原位不算返工
+  function move(g, pieceIndex, row, col) {
+    const p = g.pieces[pieceIndex];
+    if (!p.pos) return false;
+    const prev = { row: p.pos.row, col: p.pos.col };
+    if (prev.row === row && prev.col === col) return false;
+    takeOff(g, p);
+    if (!put(g, p, row, col)) {
+      put(g, p, prev.row, prev.col);
+      return false;
+    }
+    g.rework++;
+    g.history.push({ kind: 'move', piece: p.i, prev: prev });
+    return true;
+  }
+
+  // 拖拽已放点心后松手：新位置计返工；放回原位不计；放不下则回到原位
+  function dropMoved(g, pieceIndex, row, col, was) {
+    const p = g.pieces[pieceIndex];
+    if (p.pos) return false;
+    p.rot = was.rot;
+    if (row === was.row && col === was.col) {
+      put(g, p, row, col); // 放回原位，不计返工
+      return false;
+    }
+    if (!put(g, p, row, col)) {
+      put(g, p, was.row, was.col);
+      return false;
+    }
+    g.rework++;
+    g.history.push({ kind: 'move', piece: p.i, prev: { row: was.row, col: was.col } });
+    return true;
+  }
+
+  // 托盘上的点心旋转，不改变盘面，不进命令栈。只有一种朝向的点心转不动
+  function rotateTray(g, pieceIndex) {
+    const p = g.pieces[pieceIndex];
+    if (p.pos || Shapes.rotCount(p.type) === 1) return false;
+    p.rot = (p.rot + 1) % Shapes.rotCount(p.type);
+    return true;
+  }
+
+  // 已落位的点心原地旋转，合法则计一次返工。只有一种朝向的点心转不动，也不计返工
+  function rotatePlaced(g, pieceIndex) {
+    const p = g.pieces[pieceIndex];
+    if (!p.pos || Shapes.rotCount(p.type) === 1) return false;
+    const prevRot = p.rot;
+    const pos = { row: p.pos.row, col: p.pos.col };
+    const next = (p.rot + 1) % Shapes.rotCount(p.type);
+    // 旋转后尽量让包围盒留在原地附近
+    const b0 = Shapes.bounds(Shapes.cellsAt(p.type, p.rot));
+    const b1 = Shapes.bounds(Shapes.cellsAt(p.type, next));
+    const row = pos.row + Math.round((b0.h - b1.h) / 2);
+    const col = pos.col + Math.round((b0.w - b1.w) / 2);
+    takeOff(g, p);
+    p.rot = next;
+    if (!put(g, p, row, col)) {
+      p.rot = prevRot;
+      put(g, p, pos.row, pos.col);
+      return false;
+    }
+    g.rework++;
+    g.history.push({ kind: 'rotate', piece: p.i, prev: pos, prevRot: prevRot });
+    return true;
+  }
+
+  // 全部收回托盘。盘面非空时计一次返工
+  function reset(g) {
+    const snapshot = [];
+    g.pieces.forEach(function (p) {
+      snapshot.push({ pos: p.pos ? { row: p.pos.row, col: p.pos.col } : null, rot: p.rot });
+      if (p.pos) takeOff(g, p);
+    });
+    const empty = snapshot.every(function (s) { return !s.pos; });
+    if (empty) return false;
+    g.rework++;
+    g.history.push({ kind: 'reset', snapshot: snapshot });
+    return true;
+  }
+
+  // 撤销最近一次改变盘面的操作，计一次返工
+  function undo(g) {
+    const cmd = g.history.pop();
+    if (!cmd) return false;
+    const p = g.pieces[cmd.piece == null ? -1 : cmd.piece];
+    if (cmd.kind === 'reset') {
+      g.pieces.forEach(function (q, i) {
+        const s = cmd.snapshot[i];
+        q.rot = s.rot;
+        if (s.pos) put(g, q, s.pos.row, s.pos.col);
+      });
+    } else {
+      if (p.pos) takeOff(g, p);
+      p.rot = cmd.prevRot != null ? cmd.prevRot : p.rot;
+      if (cmd.prev) put(g, p, cmd.prev.row, cmd.prev.col);
+    }
+    g.rework++;
+    return true;
+  }
+
+  function markHint(g) {
+    g.hints++;
+  }
+
+  // 1 星保底，「一次码对」与「没用提示」各加 1 星
+  function stars(g) {
+    return 1 + (g.rework === 0 ? 1 : 0) + (g.hints === 0 ? 1 : 0);
+  }
+
+  function stamps(g) {
+    return { clean: g.rework === 0, noHint: g.hints === 0 };
+  }
+
+  const api = { MAX_LEVEL: MAX_LEVEL, holesOf: holesOf, dims: dims, createGame: createGame, cellsOfPiece: cellsOfPiece, placedCount: placedCount, isComplete: isComplete, canUndo: canUndo, remaining: remaining, pickup: pickup, restore: restore, dropMoved: dropMoved, place: place, move: move, rotateTray: rotateTray, rotatePlaced: rotatePlaced, reset: reset, undo: undo, markHint: markHint, stars: stars, stamps: stamps };
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+  if (typeof globalThis !== 'undefined') Object.assign(globalThis.TBT = globalThis.TBT || {}, { Rules: api });
+})();
+
+</script>
+<script>
+/* ==== game/core/progress.js ==== */
+/* 解锁、最高星与存档。存储以接口传入，纯逻辑。 */
+(function () {
+  'use strict';
+
+  const KEY = 'tbt.save.v1';
+  const VERSION = 1;
+  const MAX_LEVEL = 10;
+
+  function fresh() {
+    return { version: VERSION, unlocked: 0, stars: {}, sound: true };
+  }
+
+  // storage: { get(key) -> string|null, set(key, string) }
+  function load(storage) {
+    let raw = null;
+    try {
+      raw = storage && storage.get(KEY);
+    } catch (e) {
+      raw = null;
+    }
+    if (!raw) return fresh();
+    let data = null;
+    try {
+      data = JSON.parse(raw);
+    } catch (e) {
+      return fresh();
+    }
+    if (!data || typeof data !== 'object' || data.version !== VERSION) return fresh();
+    const p = fresh();
+    p.unlocked = clamp(Math.floor(data.unlocked || 0), 0, MAX_LEVEL - 1);
+    p.sound = data.sound !== false;
+    Object.keys(data.stars || {}).forEach(function (id) {
+      const s = Math.floor(data.stars[id]);
+      if (s >= 1 && s <= 3) p.stars[id] = s;
+    });
+    return p;
+  }
+
+  function clamp(v, lo, hi) {
+    return Math.max(lo, Math.min(hi, v));
+  }
+
+  function save(storage, progress) {
+    try {
+      storage.set(KEY, JSON.stringify(progress));
+    } catch (e) {
+      // 存储不可用时静默，游戏仍可继续
+    }
+  }
+
+  function isUnlocked(progress, index) {
+    return index <= progress.unlocked;
+  }
+
+  // 完成第 index 单（从 0 起）：解锁下一单，保留历史最高星
+  function recordResult(progress, level, index, stars) {
+    progress.stars[level.id] = Math.max(progress.stars[level.id] || 0, stars);
+    progress.unlocked = Math.max(progress.unlocked, Math.min(index + 1, MAX_LEVEL - 1));
+    return progress.stars[level.id];
+  }
+
+  function starsOf(progress, level) {
+    return progress.stars[level.id] || 0;
+  }
+
+  function setSound(progress, enabled) {
+    progress.sound = !!enabled;
+  }
+
+  const api = { KEY: KEY, VERSION: VERSION, MAX_LEVEL: MAX_LEVEL, fresh: fresh, load: load, save: save, isUnlocked: isUnlocked, recordResult: recordResult, starsOf: starsOf, setSound: setSound };
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+  if (typeof globalThis !== 'undefined') Object.assign(globalThis.TBT = globalThis.TBT || {}, { Progress: api });
+})();
+
+</script>
+<script>
+/* ==== game/render/fx.js ==== */
+/* 动效工具：缓动、补间、粒子、屏幕微震。不依赖任何平台能力。 */
+(function () {
+  'use strict';
+
+  const ease = {
+    linear: function (p) { return p; },
+    outCubic: function (p) { return 1 - Math.pow(1 - p, 3); },
+    inCubic: function (p) { return p * p * p; },
+    outBack: function (p) { const c = 1.70158; return 1 + (c + 1) * Math.pow(p - 1, 3) + c * Math.pow(p - 1, 2); },
+    outElastic: function (p) {
+      if (p <= 0) return 0;
+      if (p >= 1) return 1;
+      return Math.pow(2, -9 * p) * Math.sin((p * 10 - 0.75) * ((2 * Math.PI) / 3)) + 1;
+    },
+  };
+
+  function lerp(a, b, t) {
+    return a + (b - a) * t;
+  }
+
+  function clamp(v, lo, hi) {
+    return Math.max(lo, Math.min(hi, v));
+  }
+
+  // 补间集合：add(时长ms, 每帧回调 fn(p), 结束回调, 缓动)
+  function createTweens() {
+    const list = [];
+    return {
+      list: list,
+      add: function (dur, fn, done, easing) {
+        const tw = { t: 0, dur: Math.max(1, dur), fn: fn, done: done, ease: easing || ease.outCubic };
+        list.push(tw);
+        return tw;
+      },
+      update: function (dt) {
+        for (let i = list.length - 1; i >= 0; i--) {
+          const tw = list[i];
+          tw.t += dt;
+          const p = clamp(tw.t / tw.dur, 0, 1);
+          tw.fn(tw.ease(p));
+          if (p >= 1) {
+            list.splice(i, 1);
+            if (tw.done) tw.done();
+          }
+        }
+      },
+      clear: function () { list.length = 0; },
+    };
+  }
+
+  // 碎屑粒子
+  function createParticles() {
+    const ps = [];
+    const MAX = 80;
+    return {
+      ps: ps,
+      burst: function (x, y, color, n, spread) {
+        for (let i = 0; i < n && ps.length < MAX; i++) {
+          // 速度单位：逻辑像素 / 毫秒
+          const a = Math.random() * Math.PI * 2;
+          const v = (0.05 + Math.random() * 0.2) * (spread / 60);
+          ps.push({ x: x, y: y, vx: Math.cos(a) * v, vy: Math.sin(a) * v - 0.2 * (spread / 60), life: 0, max: 380 + Math.random() * 260, r: 2 + Math.random() * 3.5, color: color });
+        }
+      },
+      update: function (dt) {
+        for (let i = ps.length - 1; i >= 0; i--) {
+          const p = ps[i];
+          p.life += dt;
+          if (p.life >= p.max) { ps.splice(i, 1); continue; }
+          p.vy += 0.0009 * dt;
+          p.x += p.vx * dt;
+          p.y += p.vy * dt;
+        }
+      },
+      draw: function (ctx) {
+        for (let i = 0; i < ps.length; i++) {
+          const p = ps[i];
+          ctx.globalAlpha = 1 - p.life / p.max;
+          ctx.fillStyle = p.color;
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.globalAlpha = 1;
+      },
+      clear: function () { ps.length = 0; },
+    };
+  }
+
+  // 屏幕微震
+  function createShake() {
+    const s = { t: 0, dur: 0, mag: 0 };
+    return {
+      hit: function (mag, dur) { s.mag = Math.max(s.mag, mag); s.dur = Math.max(s.dur, dur); s.t = 0; },
+      update: function (dt) { s.t += dt; if (s.t >= s.dur) { s.mag = 0; s.dur = 0; } },
+      offset: function () {
+        if (!s.dur) return { x: 0, y: 0 };
+        const k = 1 - s.t / s.dur;
+        return { x: (Math.random() * 2 - 1) * s.mag * k, y: (Math.random() * 2 - 1) * s.mag * k };
+      },
+    };
+  }
+
+  const api = { ease: ease, lerp: lerp, clamp: clamp, createTweens: createTweens, createParticles: createParticles, createShake: createShake };
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+  if (typeof globalThis !== 'undefined') Object.assign(globalThis.TBT = globalThis.TBT || {}, { Fx: api });
+})();
+
+</script>
+<script>
+/* ==== game/render/art.js ==== */
+/* 点心占位绘制：唯一的美术入口。换正式美术时只改这个文件，保持 drawPastry 的签名不变。
+ * drawPastry(ctx, type, rot, cell, opts) 在当前坐标系下绘制，包围盒左上角为 (0,0)。
+ * 每块点心画成一条连续的平滑轮廓（圆 / 圆角方 / 圆角长条），不逐格画方块。
+ * opts.shadow 为 true 时带接触阴影；opts.alpha 为整体透明度。 */
+(function () {
+  'use strict';
+  const Shapes = (typeof module !== 'undefined' && module.exports) ? require('../core/shapes.js') : globalThis.TBT.Shapes;
+
+  // 每种点心的三色：高光 / 主体 / 深色纹样
+  const PALETTE = {
+    S1: ['#fdf0cf', '#f1c684', '#a8742c'],
+    I2: ['#fbe8bf', '#e8c078', '#a8742c'],
+    I3: ['#fde3a0', '#e2a844', '#94631a'],
+    I4: ['#f0d3a6', '#cb9352', '#85521e'],
+    O:  ['#fde3a0', '#e2a844', '#94631a'],
+    S3: ['#f0d3a6', '#d9a95c', '#8a6122'],
+    R2: ['#e6ad70', '#c98a3e', '#7f4c14'],
+    R3: ['#d96a56', '#ad3a30', '#5e1713'],
+    L6: ['#dca877', '#b96c26', '#6a3a0c'],
+  };
+  // 中圆饼垫的纸托
+  const CUP = '#e4cd98';
+
+  function rr(ctx, x, y, w, h, r) {
+    r = Math.min(r, w / 2, h / 2);
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.lineTo(x + w - r, y);
+    ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+    ctx.lineTo(x + w, y + h - r);
+    ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+    ctx.lineTo(x + r, y + h);
+    ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+    ctx.lineTo(x, y + r);
+    ctx.quadraticCurveTo(x, y, x + r, y);
+    ctx.closePath();
+  }
+
+  function shade(hex, k) {
+    const n = parseInt(hex.slice(1), 16);
+    const f = function (v) { return Math.max(0, Math.min(255, Math.round(v * k))); };
+    return 'rgb(' + f((n >> 16) & 255) + ',' + f((n >> 8) & 255) + ',' + f(n & 255) + ')';
+  }
+
+  // 整块轮廓的路径。dy 为向下偏移，画侧面与落影用。返回包围盒的像素尺寸
+  function silhouette(ctx, type, rot, cell, dy) {
+    const bd = Shapes.bounds(Shapes.cellsAt(type, rot));
+    const w = bd.w * cell;
+    const h = bd.h * cell;
+    const kind = Shapes.kindOf(type);
+    if (kind === 'round') {
+      ctx.beginPath();
+      ctx.arc(w / 2, h / 2 + dy, Math.min(w, h) / 2, 0, Math.PI * 2);
+      return { w: w, h: h };
+    }
+    // 大圆饼不放大，免得多压住角上的小方糕；其余放大一点，邻块之间不露衬纸
+    const grow = type === 'R3' ? 0 : cell * 0.02;
+    const r = kind === 'bar' ? cell * 0.28 : kind === 'rect' ? cell * 0.22 : cell * 0.16;
+    rr(ctx, -grow, -grow + dy, w + grow * 2, h + grow * 2, r);
+    return { w: w, h: h };
+  }
+
+  function drawPastry(ctx, type, rot, cell, opts) {
+    opts = opts || {};
+    const pal = PALETTE[type] || PALETTE.S1;
+    const kind = Shapes.kindOf(type);
+    const bd = Shapes.bounds(Shapes.cellsAt(type, rot));
+    const w = bd.w * cell;
+    const h = bd.h * cell;
+    const off = cell * 0.06 + 1; // 侧面厚度，只跟格子大小走，大点心不会厚得离谱
+
+    ctx.save();
+    if (opts.alpha != null) ctx.globalAlpha = opts.alpha;
+
+    // 中圆饼：先垫一块纸托，四角不露盒底
+    if (type === 'R2') {
+      ctx.fillStyle = 'rgba(90,45,10,0.12)';
+      rr(ctx, w * 0.03, h * 0.03 + off * 0.6, w * 0.94, h * 0.94, cell * 0.2);
+      ctx.fill();
+      ctx.fillStyle = CUP;
+      rr(ctx, w * 0.03, h * 0.03, w * 0.94, h * 0.94, cell * 0.2);
+      ctx.fill();
+    }
+
+    // 落影
+    ctx.save();
+    if (opts.shadow) {
+      ctx.shadowColor = 'rgba(90,45,10,0.38)';
+      ctx.shadowBlur = cell * 0.2;
+      ctx.shadowOffsetY = cell * 0.09;
+    }
+    ctx.fillStyle = 'rgba(90,45,10,0.16)';
+    silhouette(ctx, type, rot, cell, off + 2);
+    ctx.fill();
+    ctx.restore();
+
+    // 侧面
+    ctx.fillStyle = shade(pal[1], 0.78);
+    silhouette(ctx, type, rot, cell, off);
+    ctx.fill();
+
+    // 顶面
+    ctx.fillStyle = pal[1];
+    silhouette(ctx, type, rot, cell, 0);
+    ctx.fill();
+    ctx.lineWidth = Math.max(1, cell * 0.03);
+    ctx.strokeStyle = 'rgba(120,60,20,0.35)';
+    ctx.stroke();
+
+    // 高光
+    ctx.fillStyle = 'rgba(255,255,255,0.22)';
+    if (kind === 'round') {
+      ctx.beginPath();
+      ctx.ellipse(w * 0.38, h * 0.3, w * 0.18, h * 0.12, -0.5, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      rr(ctx, w * 0.1, h * 0.12, w * 0.34, h * 0.2, Math.min(w, h) * 0.1);
+      ctx.fill();
+    }
+
+    // 纹样
+    if (kind === 'round') {
+      // 圆饼：中间一圈印花加六个点
+      const R = Math.min(w, h) / 2;
+      ctx.lineWidth = cell * 0.07;
+      ctx.strokeStyle = pal[2];
+      ctx.beginPath();
+      ctx.arc(w / 2, h / 2, R * 0.55, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.fillStyle = pal[2];
+      for (let i = 0; i < 6; i++) {
+        const a = (i / 6) * Math.PI * 2;
+        ctx.beginPath();
+        ctx.arc(w / 2 + Math.cos(a) * R * 0.27, h / 2 + Math.sin(a) * R * 0.27, cell * 0.07, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else {
+      // 方糕与长条：每格中心附近撒两粒芝麻
+      ctx.fillStyle = pal[2];
+      Shapes.cellsAt(type, rot).forEach(function (c, i) {
+        const mx = c[1] * cell + cell / 2;
+        const my = c[0] * cell + cell / 2;
+        for (let j = 0; j < 2; j++) {
+          const a = (j / 2) * Math.PI * 2 + i;
+          ctx.beginPath();
+          ctx.ellipse(mx + Math.cos(a) * cell * 0.16, my + Math.sin(a) * cell * 0.16, cell * 0.045, cell * 0.03, a, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      });
+    }
+    ctx.restore();
+  }
+
+  // 拖动时的落点预览：同一条轮廓，填半透明色并描边
+  function drawGhost(ctx, type, rot, cell, fill, stroke) {
+    silhouette(ctx, type, rot, cell, 0);
+    ctx.fillStyle = fill;
+    ctx.fill();
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = stroke;
+    ctx.stroke();
+  }
+
+  function crumbColor(type) {
+    return (PALETTE[type] || PALETTE.S1)[1];
+  }
+
+  const api = { PALETTE: PALETTE, drawPastry: drawPastry, drawGhost: drawGhost, silhouette: silhouette, crumbColor: crumbColor, rr: rr };
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+  if (typeof globalThis !== 'undefined') Object.assign(globalThis.TBT = globalThis.TBT || {}, { Art: api });
+})();
+
+</script>
+<script>
+/* ==== game/render/view.js ==== */
+/* 界面绘制与布局。只画图，不碰任何平台能力；可点击区域通过 app.hit 登记，由 app 处理输入。 */
+(function () {
+  'use strict';
+  const TBT = globalThis.TBT;
+  const Shapes = TBT.Shapes;
+  const Art = TBT.Art;
+  const Rules = TBT.Rules;
+  const Fx = TBT.Fx;
+
+  const W = 750;
+  const H = 1334;
+  const FONT = '"PingFang SC","Hiragino Sans GB","Microsoft YaHei",system-ui,sans-serif';
+  const C = {
+    bg: '#f7e8d0', card: '#fffaf0', ink: '#4a2c14', sub: '#8a6440', accent: '#e2703a',
+    box: '#c9402e', boxDark: '#9c2c1f', liner: '#f6e2bf', line: 'rgba(160,90,30,0.20)', notch: '#8c5a2b',
+    ok: 'rgba(120,190,100,0.55)', bad: 'rgba(220,80,70,0.50)', tray: '#efdcb8', trayEdge: '#d9bf92',
+    star: '#f5b53a', starOff: '#e4d5bd', disabled: '#d9c9b0',
+  };
+  const rr = Art.rr;
+
+  function txt(ctx, s, x, y, size, color, align, bold) {
+    ctx.fillStyle = color;
+    ctx.font = (bold ? '800 ' : '400 ') + size + 'px ' + FONT;
+    ctx.textAlign = align || 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(s, x, y);
+  }
+
+  // 超宽时截断加省略号
+  function fitText(ctx, s, maxW, size, bold) {
+    ctx.font = (bold ? '800 ' : '400 ') + size + 'px ' + FONT;
+    if (ctx.measureText(s).width <= maxW) return s;
+    while (s.length > 1 && ctx.measureText(s + '…').width > maxW) s = s.slice(0, -1);
+    return s + '…';
+  }
+
+  function button(ctx, app, id, x, y, w, h, label, opts) {
+    opts = opts || {};
+    const enabled = opts.enabled !== false;
+    ctx.save();
+    if (enabled) {
+      ctx.shadowColor = 'rgba(90,45,10,0.25)';
+      ctx.shadowBlur = 14;
+      ctx.shadowOffsetY = 5;
+    }
+    rr(ctx, x, y, w, h, opts.radius == null ? h / 2 : opts.radius);
+    ctx.fillStyle = enabled ? (opts.fill || C.accent) : C.disabled;
+    ctx.fill();
+    ctx.restore();
+    txt(ctx, label, x + w / 2, y + h / 2 + 2, opts.size || 34, opts.color || '#ffffff', 'center', true);
+    app.hit(id, x, y, w, h);
+  }
+
+  function circleButton(ctx, app, id, cx, cy, d, label, enabled, active) {
+    ctx.beginPath();
+    ctx.arc(cx, cy, d / 2, 0, Math.PI * 2);
+    ctx.fillStyle = active ? C.accent : enabled ? C.card : C.disabled;
+    ctx.fill();
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = enabled ? C.trayEdge : 'transparent';
+    ctx.stroke();
+    txt(ctx, label, cx, cy + 2, 24, active ? '#ffffff' : enabled ? C.ink : '#a79880', 'center', true);
+    app.hit(id, cx - d / 2 - 10, cy - d / 2 - 10, d + 20, d + 20);
+  }
+
+  function drawStars(ctx, cx, cy, earned, size, gap, scaleMid) {
+    for (let i = 0; i < 3; i++) {
+      const s = i === 1 && scaleMid ? size * 1.2 : size;
+      txt(ctx, '★', cx + (i - 1) * gap, cy, s, i < earned ? C.star : C.starOff, 'center', true);
+    }
+  }
+
+  function formatTime(ms) {
+    const s = Math.floor(ms / 1000);
+    return Math.floor(s / 60) + ':' + ('0' + (s % 60)).slice(-2);
+  }
+
+  // 依据订单与安全区计算布局。盒子和托盘一起算：格子从大到小试，直到托盘排得下
+  function buildLayout(g, safeTop, safeBottom) {
+    const b = g.board;
+    const n = g.pieces.length;
+    const top = Math.max(36, safeTop);
+    const bottomY = H - Math.max(30, safeBottom) - 150;
+    const spans = g.pieces.map(function (p) { return Shapes.maxSpan(p.type); });
+    const maxCell = Math.min(150, Math.floor(620 / b.w), Math.floor(500 / b.h));
+    let best = null;
+    for (let cell = maxCell; cell >= 44; cell -= 2) {
+      const box = { x: Math.round((W - cell * b.w) / 2), y: top + 186, w: cell * b.w, h: cell * b.h };
+      const trayTop = box.y + box.h + 34;
+      const avail = Math.max(100, bottomY - 30 - trayTop);
+      const packed = packTray(spans, avail);
+      // 始终保留最近一次尝试，循环走完也没排下时就用它兜底
+      best = { cell: cell, box: box, trayTop: trayTop, avail: avail, packed: packed };
+      // 托盘点心太小时继续把盒子让小一点，保证托盘里的点心看得清、点得中
+      if (packed.fit && (packed.tcell >= 42 || cell <= 50)) {
+        best = { cell: cell, box: box, trayTop: trayTop, avail: avail, packed: packed };
+        break;
+      }
+    }
+    return finishLayout(top, bottomY, n, best);
+  }
+
+  // 在给定高度内排托盘槽位：点心缩放从 min(cell,84) 逐级减小，直到行数放得下
+  function packTray(spans, avail) {
+    for (let tcell = 84; ; tcell -= 6) {
+      const pad = tcell < 50 ? 26 : 36;
+      const rows = packRows(spans, tcell, pad);
+      let need = -12;
+      rows.forEach(function (r) { need += r.h + 12; });
+      if (need <= avail || tcell <= 30) return { tcell: Math.max(30, tcell), rows: rows, need: need, fit: need <= avail };
+    }
+  }
+
+  function finishLayout(top, bottomY, n, c) {
+    const rows = c.packed.rows;
+    let y = c.trayTop + Math.max(0, (c.avail - c.packed.need) / 2);
+    const slots = new Array(n);
+    rows.forEach(function (r) {
+      let x = (W - r.w) / 2;
+      r.items.forEach(function (i, k) {
+        slots[i] = { x: x, y: y, w: r.widths[k], h: r.h };
+        x += r.widths[k] + 12;
+      });
+      y += r.h + 12;
+    });
+    return {
+      top: top, cell: c.cell, box: c.box, tcell: c.packed.tcell, slots: slots, bottomY: bottomY,
+      tray: { x: 24, y: c.trayTop - 14, w: W - 48, h: c.avail + 28 },
+    };
+  }
+
+  function packRows(spans, tcell, pad) {
+    const rows = [];
+    let cur = { items: [], widths: [], w: 0, h: 0 };
+    spans.forEach(function (s, i) {
+      const w = s * tcell + pad;
+      const h = s * tcell + pad;
+      if (cur.items.length && cur.w + w > W - 60) {
+        rows.push(cur);
+        cur = { items: [], widths: [], w: 0, h: 0 };
+      }
+      cur.items.push(i);
+      cur.widths.push(w);
+      cur.w += w + 12;
+      cur.h = Math.max(cur.h, h);
+    });
+    if (cur.items.length) rows.push(cur);
+    return rows;
+  }
+
+  function drawPiece(ctx, app, p, x, y, scale, shadow) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(scale, scale);
+    Art.drawPastry(ctx, p.type, p.rot, app.layout.cell, { shadow: shadow });
+    ctx.restore();
+  }
+
+  // 已落位点心的落位回弹 / 旋转失败的抖动
+  function pieceFxOffset(app, i) {
+    const f = app.pieceFx[i];
+    if (!f) return { sx: 1, sy: 1, dx: 0 };
+    const p = Math.min(1, f.t / 180);
+    if (f.kind === 'shake') return { sx: 1, sy: 1, dx: Math.sin(p * Math.PI * 4) * 10 * (1 - p) };
+    return { sx: 1 + 0.16 * Math.sin(p * Math.PI), sy: 1 - 0.24 * Math.sin(p * Math.PI), dx: 0 };
+  }
+
+  // 已放点心按占格数从小到大画：小方糕先画，大圆饼压在它四角的小方糕上面
+  function drawPlaced(ctx, app, ox, oy) {
+    const L = app.layout;
+    const cell = L.cell;
+    app.game.pieces.slice().sort(function (a, b) {
+      return Shapes.size(a.type) - Shapes.size(b.type) || a.i - b.i;
+    }).forEach(function (p) {
+      if (!p.pos || (app.drag && app.drag.piece === p)) return;
+      const x = L.box.x + ox + p.pos.col * cell;
+      const y = L.box.y + oy + p.pos.row * cell;
+      const f = pieceFxOffset(app, p.i);
+      const bd = Shapes.bounds(Shapes.cellsAt(p.type, p.rot));
+      ctx.save();
+      ctx.translate(x + (bd.w * cell) / 2 + f.dx, y + (bd.h * cell) / 2);
+      ctx.scale(f.sx, f.sy);
+      drawPiece(ctx, app, p, -(bd.w * cell) / 2, -(bd.h * cell) / 2, 1, false);
+      ctx.restore();
+    });
+  }
+
+  function drawBox(ctx, app, ox, oy, lifted) {
+    const L = app.layout;
+    const b = L.box;
+    const cell = L.cell;
+    ctx.save();
+    ctx.translate(ox, oy);
+    if (lifted) {
+      ctx.shadowColor = 'rgba(90,45,10,0.45)';
+      ctx.shadowBlur = 40;
+      ctx.shadowOffsetY = 26;
+    }
+    rr(ctx, b.x - 22, b.y - 22, b.w + 44, b.h + 44, 22);
+    ctx.fillStyle = C.box;
+    ctx.fill();
+    ctx.restore();
+    // 盒沿
+    rr(ctx, b.x - 22 + ox, b.y - 22 + oy, b.w + 44, b.h + 44, 22);
+    ctx.lineWidth = 6;
+    ctx.strokeStyle = C.boxDark;
+    ctx.stroke();
+    // 衬纸
+    rr(ctx, b.x + ox, b.y + oy, b.w, b.h, 10);
+    ctx.fillStyle = C.liner;
+    ctx.fill();
+    ctx.strokeStyle = C.line;
+    ctx.lineWidth = 2;
+    for (let r = 1; r < app.game.board.h; r++) {
+      ctx.beginPath();
+      ctx.moveTo(b.x + ox, b.y + oy + r * cell);
+      ctx.lineTo(b.x + ox + b.w, b.y + oy + r * cell);
+      ctx.stroke();
+    }
+    for (let c = 1; c < app.game.board.w; c++) {
+      ctx.beginPath();
+      ctx.moveTo(b.x + ox + c * cell, b.y + oy);
+      ctx.lineTo(b.x + ox + c * cell, b.y + oy + b.h);
+      ctx.stroke();
+    }
+    // 卡槽
+    const bd = app.game.board;
+    for (let i = 0; i < bd.occ.length; i++) {
+      if (bd.occ[i] !== TBT.Board.BLOCKED) continue;
+      const r = (i / bd.w) | 0;
+      const c = i % bd.w;
+      rr(ctx, b.x + ox + c * cell + 6, b.y + oy + r * cell + 6, cell - 12, cell - 12, cell * 0.2);
+      ctx.fillStyle = C.notch;
+      ctx.fill();
+    }
+    // 提绳
+    ctx.strokeStyle = C.boxDark;
+    ctx.lineWidth = 8;
+    ctx.beginPath();
+    ctx.arc(b.x + ox + b.w / 2, b.y + oy - 22, 34, Math.PI, 0);
+    ctx.stroke();
+  }
+
+  function drawPlay(ctx, app) {
+    const g = app.game;
+    const L = app.layout;
+    const lv = g.level;
+    const t = app.time;
+
+    // 顶栏：第几单 + 顾客
+    txt(ctx, '第 ' + (g.index + 1) + ' 单', 36, L.top + 30, 34, C.ink, 'left', true);
+    ctx.font = '400 27px ' + FONT;
+    const name = lv.customer.name + '：';
+    const nameW = ctx.measureText(name).width;
+    txt(ctx, name, 186, L.top + 30, 27, C.accent, 'left', true);
+    txt(ctx, fitText(ctx, lv.customer.want, W - 36 - 186 - nameW, 27, false), 186 + nameW, L.top + 30, 27, C.ink);
+
+    // 操作按钮
+    const by = L.top + 112;
+    circleButton(ctx, app, 'undo', 70, by, 68, '撤销', Rules.canUndo(g));
+    circleButton(ctx, app, 'reset', 158, by, 68, '重置', Rules.placedCount(g) > 0);
+    circleButton(ctx, app, 'hint', 246, by, 68, '提示', !Rules.isComplete(g) && !app.carry);
+    circleButton(ctx, app, 'sound', 334, by, 68, app.progress.sound ? '音效' : '静音', true);
+    txt(ctx, '已放 ' + Rules.placedCount(g) + ' / ' + g.pieces.length, W - 36, by, 28, C.sub, 'right', true);
+
+    const carry = app.carry;
+    const lift = carry ? Fx.ease.outCubic(Math.min(1, carry.t / 300)) : 0;
+    let ox = 0;
+    let oy = -34 * lift;
+    if (carry) {
+      for (let i = 0; i < 4; i++) {
+        const p = (carry.t - (350 + i * 300)) / 170;
+        if (p > 0 && p < 1) oy -= 16 * Math.sin(p * Math.PI);
+      }
+      ox = Math.sin(carry.t / 110) * 10 * lift;
+    }
+
+    // 托盘
+    if (!carry) {
+      rr(ctx, L.tray.x, L.tray.y, L.tray.w, L.tray.h, 24);
+      ctx.fillStyle = C.tray;
+      ctx.fill();
+      ctx.lineWidth = 4;
+      ctx.strokeStyle = C.trayEdge;
+      ctx.stroke();
+      g.pieces.forEach(function (p) {
+        if (p.pos) return;
+        const s = L.slots[p.i];
+        if (!(app.drag && app.drag.piece === p)) {
+          // 空槽
+          ctx.setLineDash([8, 8]);
+          rr(ctx, s.x + 6, s.y + 6, s.w - 12, s.h - 12, 14);
+          ctx.strokeStyle = 'rgba(140,90,40,0.35)';
+          ctx.lineWidth = 3;
+          ctx.stroke();
+          ctx.setLineDash([]);
+          const bd = Shapes.bounds(Shapes.cellsAt(p.type, p.rot));
+          const pw = bd.w * L.tcell;
+          const ph = bd.h * L.tcell;
+          const sc = L.tcell / L.cell;
+          drawPiece(ctx, app, p, s.x + (s.w - pw) / 2, s.y + (s.h - ph) / 2, sc, false);
+        }
+      });
+    }
+
+    drawBox(ctx, app, ox, oy, !!carry);
+
+    // 拖拽预览：整块的半透明平滑轮廓，只画落在盒子里的部分
+    if (app.drag && app.drag.cells) {
+      const d = app.drag;
+      ctx.save();
+      rr(ctx, L.box.x, L.box.y, L.box.w, L.box.h, 10);
+      ctx.clip();
+      ctx.translate(L.box.x + d.col * L.cell, L.box.y + d.row * L.cell);
+      Art.drawGhost(ctx, d.piece.type, d.piece.rot, L.cell, d.valid ? C.ok : C.bad, d.valid ? 'rgba(90,150,60,0.8)' : 'rgba(190,60,50,0.8)');
+      ctx.restore();
+    }
+
+    // 提示高亮
+    if (app.hint && t < app.hint.until) {
+      const pulse = 0.45 + 0.35 * Math.sin(t / 110);
+      ctx.globalAlpha = pulse;
+      app.hint.cells.forEach(function (i) {
+        const r = (i / g.board.w) | 0;
+        const c = i % g.board.w;
+        rr(ctx, L.box.x + c * L.cell + 5, L.box.y + r * L.cell + 5, L.cell - 10, L.cell - 10, L.cell * 0.22);
+        ctx.fillStyle = C.accent;
+        ctx.fill();
+      });
+      ctx.globalAlpha = 1;
+      const s = L.slots[app.hint.pieceI];
+      ctx.setLineDash([10, 8]);
+      rr(ctx, s.x, s.y, s.w, s.h, 16);
+      ctx.lineWidth = 6;
+      ctx.strokeStyle = C.accent;
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+    drawPlaced(ctx, app, ox, oy);
+
+    // 拖动中的点心
+    if (app.drag) {
+      const d = app.drag;
+      const bd = Shapes.bounds(Shapes.cellsAt(d.piece.type, d.piece.rot));
+      const x = d.x - d.fx * bd.w * L.cell * d.scale;
+      const y = d.y - d.fy * bd.h * L.cell * d.scale;
+      drawPiece(ctx, app, d.piece, x, y, d.scale, true);
+    }
+
+    app.particles.draw(ctx);
+
+    // 提盒验收的印章
+    if (carry && carry.t >= 1300) {
+      const sp = Fx.clamp((carry.t - 1300) / 220, 0, 1);
+      ctx.save();
+      ctx.translate(L.box.x + L.box.w / 2, L.box.y + L.box.h / 2);
+      ctx.rotate(-0.18);
+      const s = 1.9 - 0.9 * Fx.ease.outCubic(sp);
+      ctx.scale(s, s);
+      ctx.globalAlpha = sp;
+      ctx.lineWidth = 9;
+      ctx.strokeStyle = '#b3352a';
+      rr(ctx, -190, -66, 380, 132, 20);
+      ctx.stroke();
+      txt(ctx, '严丝合缝', 0, 4, 70, '#b3352a', 'center', true);
+      ctx.restore();
+    }
+
+    // 底栏
+    if (!carry) {
+      txt(ctx, '用时 ' + formatTime(app.elapsed), 36, L.bottomY + 48, 28, C.sub, 'left', true);
+      const ready = Rules.isComplete(g);
+      const bounce = ready ? Math.abs(Math.sin(t / 180)) * 6 : 0;
+      button(ctx, app, 'carry', W - 36 - 220, L.bottomY + bounce, 220, 96, ready ? '提走' : '还差 ' + (g.pieces.length - Rules.placedCount(g)) + ' 块', { enabled: ready });
+
+      // 引导文案
+      const coach = coachText(app);
+      if (coach) {
+          ctx.font = '800 26px ' + FONT;
+        rr(ctx, 36, L.bottomY - 62, ctx.measureText(coach).width + 48, 52, 26);
+        ctx.fillStyle = 'rgba(255,250,240,0.92)';
+        ctx.fill();
+        txt(ctx, coach, 60, L.bottomY - 35, 26, C.accent, 'left', true);
+      }
+    }
+
+    // 求助气泡
+    if (app.bubble) drawBubble(ctx, app);
+    if (app.toast && t < app.toast.until) {
+      const s = fitText(ctx, app.toast.text, W - 200, 28, true);
+      ctx.font = '800 28px ' + FONT;
+      const w = ctx.measureText(s).width + 56;
+      rr(ctx, (W - w) / 2, L.box.y + L.box.h + 4, w, 60, 30);
+      ctx.fillStyle = 'rgba(74,44,20,0.88)';
+      ctx.fill();
+      txt(ctx, s, W / 2, L.box.y + L.box.h + 35, 28, '#ffffff', 'center', true);
+    }
+  }
+
+  function coachText(app) {
+    const lv = app.game.level;
+    if (!lv.teach) return '';
+    if (lv.teach === 'drag' && !app.taught.drag) return '把点心拖进盒子里';
+    if (lv.teach === 'rotate' && app.taught.picked && !app.taught.rotate) return '点一下可以转个方向';
+    if (lv.teach === 'tuck' && !Rules.isComplete(app.game)) return '把小方糕塞进大圆饼的四个角';
+    return '';
+  }
+
+  function drawBubble(ctx, app) {
+    const L = app.layout;
+    const y = L.bottomY - 232;
+    rr(ctx, 55, y, 640, 196, 26);
+    ctx.fillStyle = C.card;
+    ctx.fill();
+    ctx.lineWidth = 5;
+    ctx.strokeStyle = C.accent;
+    ctx.stroke();
+    const hard = app.bubble.reason === 'hard';
+    txt(ctx, hard ? '剩下的点心放不进去了！' : '这样码，路上要碎的……', W / 2, y + 42, 32, C.ink, 'center', true);
+    txt(ctx, hard ? '剩下的空位塞不进任何一块点心' : '有空隙，提起来一颠就碎', W / 2, y + 84, 24, C.sub, 'center');
+    const bw = 180;
+    const gap = (640 - 40 - bw * 3) / 2;
+    button(ctx, app, 'bubble-undo', 75, y + 114, bw, 64, '撤一步', { size: 28, fill: C.accent, enabled: Rules.canUndo(app.game) });
+    button(ctx, app, 'bubble-hint', 75 + bw + gap, y + 114, bw, 64, '提示', { size: 28, fill: '#6fa86a' });
+    button(ctx, app, 'bubble-close', 75 + (bw + gap) * 2, y + 114, bw, 64, '再想想', { size: 28, fill: C.trayEdge, color: C.ink });
+  }
+
+  function drawTitle(ctx, app) {
+    rr(ctx, 95, 250, 560, 330, 36);
+    ctx.fillStyle = C.box;
+    ctx.fill();
+    ctx.lineWidth = 8;
+    ctx.strokeStyle = C.boxDark;
+    ctx.stroke();
+    rr(ctx, 125, 280, 500, 270, 24);
+    ctx.fillStyle = C.liner;
+    ctx.fill();
+    txt(ctx, '不碎点心铺', W / 2, 400, 88, C.ink, 'center', true);
+    txt(ctx, '码得严丝合缝，提在路上不碎', W / 2, 490, 30, C.sub, 'center');
+    const started = app.progress.unlocked > 0 || Object.keys(app.progress.stars).length > 0;
+    button(ctx, app, 'start', 175, 680, 400, 110, started ? '继续打包' : '开始打包', { size: 42 });
+    button(ctx, app, 'orders', 175, 820, 400, 96, '订单列表', { size: 32, fill: C.card, color: C.ink });
+    circleButton(ctx, app, 'sound', W - 70, 80, 68, app.progress.sound ? '音效' : '静音', true);
+    const total = Object.keys(app.progress.stars).length;
+    if (total) txt(ctx, '已完成 ' + total + ' 单', W / 2, 960, 28, C.sub, 'center');
+  }
+
+  function drawOrders(ctx, app) {
+    txt(ctx, '订单', 36, 80, 44, C.ink, 'left', true);
+    button(ctx, app, 'back', W - 36 - 150, 40, 150, 72, '返回', { size: 30, fill: C.card, color: C.ink });
+    TBT.LEVELS.forEach(function (lv, i) {
+      const col = i % 2;
+      const row = (i / 2) | 0;
+      const x2 = 36 + col * 359;
+      const y = 150 + row * 200;
+      const open = TBT.Progress.isUnlocked(app.progress, i);
+      rr(ctx, x2, y, 339, 176, 24);
+      ctx.fillStyle = open ? C.card : '#eee0c8';
+      ctx.fill();
+      ctx.lineWidth = 5;
+      ctx.strokeStyle = open ? C.trayEdge : 'transparent';
+      ctx.stroke();
+      txt(ctx, '第 ' + (i + 1) + ' 单', x2 + 28, y + 44, 32, open ? C.ink : '#a79880', 'left', true);
+      txt(ctx, fitText(ctx, lv.customer.name, 283, 26, false), x2 + 28, y + 86, 26, open ? C.sub : '#a79880');
+      if (open) {
+        drawStars(ctx, x2 + 28 + 60, y + 134, TBT.Progress.starsOf(app.progress, lv), 34, 44);
+        app.hit('level-' + i, x2, y, 339, 176);
+      } else {
+        txt(ctx, '未解锁', x2 + 28, y + 134, 26, '#a79880', 'left', true);
+      }
+    });
+  }
+
+  function drawResult(ctx, app) {
+    const r = app.result;
+    ctx.fillStyle = 'rgba(60,30,10,0.55)';
+    ctx.fillRect(0, 0, W, H);
+    const x = 75;
+    const y = 230;
+    const w = 600;
+    const h = 920;
+    rr(ctx, x, y, w, h, 36);
+    ctx.fillStyle = C.card;
+    ctx.fill();
+    const last = app.game.index === TBT.LEVELS.length - 1;
+    txt(ctx, last ? '全部订单完成！' : '这一单，稳了', W / 2, y + 76, 52, C.ink, 'center', true);
+    // 星星依次弹出
+    for (let i = 0; i < 3; i++) {
+      const at = r.t - (250 + i * 260);
+      const s = at < 0 ? 0 : Fx.ease.outBack(Math.min(1, at / 260));
+      if (s > 0) txt(ctx, '★', W / 2 + (i - 1) * 120, y + 210, 96 * (i === 1 ? 1.15 : 1) * s, i < r.stars ? C.star : C.starOff, 'center', true);
+    }
+    // 两枚印记
+    const stamps = [['一次码对', r.stamps.clean, '返工 ' + r.rework + ' 次'], ['没用提示', r.stamps.noHint, r.hints ? '用了提示' : '0 次提示']];
+    stamps.forEach(function (s, i) {
+      const sx = x + 40 + i * 270;
+      rr(ctx, sx, y + 300, 250, 120, 20);
+      ctx.fillStyle = s[1] ? 'rgba(255,226,150,0.9)' : '#efe4d0';
+      ctx.fill();
+      txt(ctx, s[0], sx + 125, y + 340, 32, s[1] ? C.ink : '#a79880', 'center', true);
+      txt(ctx, s[1] ? '✓ ' + s[2] : s[2], sx + 125, y + 386, 24, s[1] ? '#8a6a1a' : '#a79880', 'center');
+    });
+    txt(ctx, '用时 ' + formatTime(r.time) + '　·　返工 ' + r.rework + ' 次', W / 2, y + 462, 28, C.sub, 'center');
+    // 顾客好评
+    const praise = app.game.level.customer;
+    rr(ctx, x + 40, y + 510, w - 80, 150, 24);
+    ctx.fillStyle = C.liner;
+    ctx.fill();
+    txt(ctx, praise.name + '：', W / 2, y + 556, 28, C.accent, 'center', true);
+    txt(ctx, fitText(ctx, praise.praise, w - 140, 30, true), W / 2, y + 606, 30, C.ink, 'center', true);
+    if (!last) button(ctx, app, 'next', 115, y + 690, 520, 92, '下一单', { size: 36 });
+    const by = last ? y + 690 : y + 800;
+    button(ctx, app, 'retry', 115, by, 250, 84, '再码一次', { size: 30, fill: C.card, color: C.ink });
+    button(ctx, app, 'to-orders', 385, by, 250, 84, '订单列表', { size: 30, fill: C.card, color: C.ink });
+  }
+
+  function draw(ctx, app) {
+    ctx.fillStyle = C.bg;
+    ctx.fillRect(0, 0, W, H);
+    if (app.scene === 'title') drawTitle(ctx, app);
+    else if (app.scene === 'orders') drawOrders(ctx, app);
+    else if (app.scene === 'play') {
+      drawPlay(ctx, app);
+      if (app.result) drawResult(ctx, app);
+    }
+    if (app.showFps) txt(ctx, app.fpsText, W - 20, 20, 24, '#2a7a2a', 'right', true);
+  }
+
+  const api = { W: W, H: H, C: C, buildLayout: buildLayout, draw: draw, formatTime: formatTime, rr: rr, txt: txt };
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+  if (typeof globalThis !== 'undefined') Object.assign(globalThis.TBT = globalThis.TBT || {}, { View: api });
+})();
+
+</script>
+<script>
+/* ==== game/platform/web.js ==== */
+/* 浏览器平台适配层：输入、画面尺寸与安全区、音效合成、存储、震动、生命周期。
+ * 所有浏览器专属能力只出现在这里；移植到小游戏平台时替换本文件。 */
+(function () {
+  'use strict';
+  const root = globalThis;
+  const doc = root.document;
+
+  function readSafeArea() {
+    try {
+      const d = doc.createElement('div');
+      d.style.cssText = 'position:fixed;top:0;left:0;visibility:hidden;pointer-events:none;' +
+        'padding-top:env(safe-area-inset-top);padding-bottom:env(safe-area-inset-bottom);' +
+        'padding-left:env(safe-area-inset-left);padding-right:env(safe-area-inset-right)';
+      doc.body.appendChild(d);
+      const cs = root.getComputedStyle(d);
+      const num = function (k) { return parseFloat(cs.getPropertyValue(k)) || 0; };
+      const s = { t: num('padding-top'), b: num('padding-bottom'), l: num('padding-left'), r: num('padding-right') };
+      doc.body.removeChild(d);
+      return s;
+    } catch (e) {
+      return { t: 0, b: 0, l: 0, r: 0 };
+    }
+  }
+
+  function createViewport(canvas) {
+    const vp = { vw: 1, vh: 1, dpr: 1, safe: { t: 0, b: 0, l: 0, r: 0 } };
+    const listeners = [];
+    function measure() {
+      vp.vw = Math.max(1, root.innerWidth);
+      vp.vh = Math.max(1, root.innerHeight);
+      vp.dpr = Math.min(root.devicePixelRatio || 1, 3);
+      vp.safe = readSafeArea();
+    }
+    measure();
+    let timer = null;
+    root.addEventListener('resize', function () {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(function () {
+        measure();
+        listeners.forEach(function (fn) { fn(); });
+      }, 60);
+    });
+    root.addEventListener('orientationchange', function () {
+      setTimeout(function () { measure(); listeners.forEach(function (fn) { fn(); }); }, 250);
+    });
+    return {
+      vw: function () { return vp.vw; },
+      vh: function () { return vp.vh; },
+      dpr: function () { return vp.dpr; },
+      safe: function () { return vp.safe; },
+      onChange: function (fn) { listeners.push(fn); },
+    };
+  }
+
+  function createInput(canvas) {
+    const tf = { scale: 1, ox: 0, oy: 0 };
+    const handlers = { down: [], move: [], up: [], cancel: [] };
+    function emit(kind, e) {
+      const r = canvas.getBoundingClientRect();
+      const pt = {
+        x: (e.clientX - r.left - tf.ox) / tf.scale,
+        y: (e.clientY - r.top - tf.oy) / tf.scale,
+        id: e.pointerId,
+      };
+      handlers[kind].forEach(function (fn) { fn(pt); });
+    }
+    const down = function (e) {
+      e.preventDefault();
+      try { canvas.setPointerCapture(e.pointerId); } catch (err) { /* 旧浏览器忽略 */ }
+      emit('down', e);
+    };
+    const move = function (e) { emit('move', e); };
+    const up = function (e) { emit('up', e); };
+    const cancel = function (e) { emit('cancel', e); };
+    canvas.addEventListener('pointerdown', down);
+    canvas.addEventListener('pointermove', move);
+    canvas.addEventListener('pointerup', up);
+    canvas.addEventListener('pointercancel', cancel);
+    // 阻止页面滚动与双击缩放
+    const block = function (e) { e.preventDefault(); };
+    canvas.addEventListener('touchstart', block, { passive: false });
+    canvas.addEventListener('touchmove', block, { passive: false });
+    canvas.addEventListener('contextmenu', block);
+    return {
+      on: function (kind, fn) { handlers[kind].push(fn); },
+      setTransform: function (t) { tf.scale = t.scale; tf.ox = t.ox; tf.oy = t.oy; },
+    };
+  }
+
+  // 全部音效由 WebAudio 实时合成，没有任何音频文件
+  function createAudio() {
+    let ctx = null;
+    let enabled = true;
+    function ensure() {
+      if (!ctx) {
+        const AC = root.AudioContext || root.webkitAudioContext;
+        if (!AC) return null;
+        try { ctx = new AC(); } catch (e) { return null; }
+      }
+      if (ctx.state === 'suspended') {
+        try { ctx.resume(); } catch (e) { /* 忽略 */ }
+      }
+      return ctx;
+    }
+    function tone(freq, dur, type, gain, slide, delay) {
+      const c = ctx;
+      const t0 = c.currentTime + (delay || 0);
+      const osc = c.createOscillator();
+      const g = c.createGain();
+      osc.type = type || 'sine';
+      osc.frequency.setValueAtTime(freq, t0);
+      if (slide) osc.frequency.linearRampToValueAtTime(Math.max(30, freq + slide), t0 + dur);
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.linearRampToValueAtTime(gain == null ? 0.2 : gain, t0 + 0.01);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+      osc.connect(g);
+      g.connect(c.destination);
+      osc.start(t0);
+      osc.stop(t0 + dur + 0.02);
+    }
+    function noise(dur, gain, cutoff, delay) {
+      const c = ctx;
+      const t0 = c.currentTime + (delay || 0);
+      const len = Math.max(1, Math.floor(c.sampleRate * dur));
+      const buf = c.createBuffer(1, len, c.sampleRate);
+      const data = buf.getChannelData(0);
+      for (let i = 0; i < len; i++) data[i] = (Math.random() * 2 - 1) * (1 - i / len);
+      const src = c.createBufferSource();
+      src.buffer = buf;
+      const f = c.createBiquadFilter();
+      f.type = 'lowpass';
+      f.frequency.value = cutoff || 2000;
+      const g = c.createGain();
+      g.gain.value = gain == null ? 0.15 : gain;
+      src.connect(f);
+      f.connect(g);
+      g.connect(c.destination);
+      src.start(t0);
+    }
+    const SFX = {
+      pick: function () { tone(520, 0.06, 'sine', 0.10, 140); },
+      rotate: function () { tone(880, 0.035, 'square', 0.04); },
+      place: function () { tone(230, 0.13, 'sine', 0.30, -90); noise(0.05, 0.08, 1800); },
+      invalid: function () { tone(196, 0.09, 'triangle', 0.14); tone(165, 0.13, 'triangle', 0.14, 0, 0.09); },
+      stuck: function () { noise(0.25, 0.20, 2600); tone(140, 0.12, 'sine', 0.2, -40); },
+      done: function () { [523, 659, 784, 1047].forEach(function (f, i) { tone(f, 0.14, 'sine', 0.14, 0, i * 0.08); }); },
+      step: function () { tone(95, 0.11, 'sine', 0.42, -35); noise(0.04, 0.10, 500); },
+      stamp: function () { tone(150, 0.16, 'sine', 0.42, -70); noise(0.09, 0.22, 900); },
+      star: function (c, i) { tone(880 + i * 220, 0.12, 'sine', 0.15); },
+      hint: function () { [660, 990].forEach(function (f, i) { tone(f, 0.11, 'sine', 0.10, 0, i * 0.07); }); },
+      click: function () { tone(600, 0.04, 'sine', 0.07); },
+    };
+    return {
+      play: function (name, arg) {
+        if (!enabled) return;
+        const c = ensure();
+        if (!c) return;
+        try { if (SFX[name]) SFX[name](c, arg); } catch (e) { /* 出声失败不影响游戏 */ }
+      },
+      setEnabled: function (v) { enabled = !!v; },
+      isEnabled: function () { return enabled; },
+      unlock: function () { ensure(); },
+    };
+  }
+
+  function createStorage() {
+    let ls = null;
+    try { ls = root.localStorage; } catch (e) { ls = null; }
+    return {
+      get: function (key) { try { return ls ? ls.getItem(key) : null; } catch (e) { return null; } },
+      set: function (key, val) { try { if (ls) ls.setItem(key, val); } catch (e) { /* 隐私模式下可能不可写 */ } },
+    };
+  }
+
+  function createHaptics() {
+    return {
+      tap: function () {
+        try { if (root.navigator && root.navigator.vibrate) root.navigator.vibrate(12); } catch (e) { /* 忽略 */ }
+      },
+    };
+  }
+
+  function createLifecycle() {
+    const hidden = [];
+    const shown = [];
+    function fire(list) { list.forEach(function (fn) { fn(); }); }
+    doc.addEventListener('visibilitychange', function () {
+      if (doc.hidden) fire(hidden); else fire(shown);
+    });
+    root.addEventListener('pagehide', function () { fire(hidden); });
+    root.addEventListener('pageshow', function () { fire(shown); });
+    return {
+      onHide: function (fn) { hidden.push(fn); },
+      onShow: function (fn) { shown.push(fn); },
+      isHidden: function () { return !!doc.hidden; },
+    };
+  }
+
+  function createPlatform(canvas) {
+    return {
+      viewport: createViewport(canvas),
+      input: createInput(canvas),
+      audio: createAudio(),
+      storage: createStorage(),
+      haptics: createHaptics(),
+      lifecycle: createLifecycle(),
+      requestFrame: function (fn) { root.requestAnimationFrame(fn); },
+      now: function () { return (root.performance && root.performance.now) || Date.now(); },
+      queryFlag: function (name) { return String(root.location && root.location.search || '').indexOf(name) >= 0; },
+    };
+  }
+
+  const api = { createPlatform: createPlatform };
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+  if (typeof globalThis !== 'undefined') Object.assign(globalThis.TBT = globalThis.TBT || {}, { WebPlatform: api });
+})();
+
+</script>
+<script>
+/* ==== game/app.js ==== */
+/* 启动、场景状态机与主循环。把纯逻辑核心、绘制和平台适配层接在一起。 */
+(function () {
+  'use strict';
+  const TBT = globalThis.TBT;
+  const Shapes = TBT.Shapes;
+  const Board = TBT.Board;
+  const Solver = TBT.Solver;
+  const Rules = TBT.Rules;
+  const Progress = TBT.Progress;
+  const View = TBT.View;
+  const Fx = TBT.Fx;
+  const Art = TBT.Art;
+  const LEVELS = TBT.LEVELS;
+
+  const canvas = document.getElementById('c');
+  const ctx = canvas.getContext('2d');
+  const P = TBT.WebPlatform.createPlatform(canvas);
+
+  const STEP_NODES = 4000;     // 每帧最多推进的搜索节点
+  const ANALYSIS_MS = 600;     // 单次分析的总时间预算
+  const ANALYSIS_DELAY = 220;  // 落位动效结束后再开始分析
+  const IDLE_MS = 6000;        // 软卡住：闲置多久才提醒
+  const HINT_MS = 2500;
+  const CARRY_MS = 2000;
+
+  const app = {
+    P: P,
+    progress: Progress.load(P.storage),
+    scene: 'title',
+    game: null,
+    layout: null,
+    fit: { scale: 1, ox: 0, oy: 0 },
+
+    drag: null,
+    press: null,
+    tweens: Fx.createTweens(),
+    particles: Fx.createParticles(),
+    shake: Fx.createShake(),
+    pieceFx: {},
+
+    analysisState: 'idle',
+    analysisAt: 0,
+    search: null,
+    searchStarted: 0,
+    analysisResult: null,
+    analysisDoneAt: 0,
+    changeAt: 0,
+    bubbleHiddenAt: 0,
+    lastInputAt: 0,
+
+    bubble: null,
+    hint: null,
+    toast: null,
+    carry: null,
+    result: null,
+
+    taught: { drag: false, picked: false, rotate: false },
+    elapsed: 0,
+    time: 0,
+    showFps: P.queryFlag('fps'),
+    fpsText: '',
+    hits: [],
+    hit: function (id, x, y, w, h) { this.hits.push({ id: id, x: x, y: y, w: w, h: h }); },
+  };
+  P.audio.setEnabled(app.progress.sound);
+
+  function sfx(name) {
+    P.audio.play(name);
+  }
+
+  function persist() {
+    Progress.save(P.storage, app.progress);
+  }
+
+  function toast(text) {
+    app.toast = { text: text, until: app.time + 1800 };
+  }
+
+  // ---------- 画面适配 ----------
+  function refit() {
+    const vw = P.viewport.vw();
+    const vh = P.viewport.vh();
+    const dpr = P.viewport.dpr();
+    const scale = Math.min(vw / View.W, vh / View.H);
+    app.fit = { scale: scale, ox: (vw - View.W * scale) / 2, oy: (vh - View.H * scale) / 2 };
+    canvas.width = Math.round(vw * dpr);
+    canvas.height = Math.round(vh * dpr);
+    canvas.style.width = vw + 'px';
+    canvas.style.height = vh + 'px';
+    P.input.setTransform(app.fit);
+    ctx.setTransform(dpr * scale, 0, 0, dpr * scale, dpr * app.fit.ox, dpr * app.fit.oy);
+    if (app.game) app.layout = View.buildLayout(app.game, safeTop(), safeBottom());
+  }
+  function safeTop() { return P.viewport.safe().t / app.fit.scale; }
+  function safeBottom() { return P.viewport.safe().b / app.fit.scale; }
+  P.viewport.onChange(function () { refit(); });
+
+  // ---------- 关卡流转 ----------
+  function clearTable() {
+    app.drag = null;
+    app.press = null;
+    app.bubble = null;
+    app.hint = null;
+    app.toast = null;
+    app.carry = null;
+    app.result = null;
+    app.analysisState = 'idle';
+    app.analysisResult = null;
+    app.search = null;
+    app.pieceFx = {};
+    app.tweens.clear();
+    app.particles.clear();
+  }
+
+  function startLevel(index) {
+    clearTable();
+    app.game = Rules.createGame(LEVELS[index], index);
+    app.layout = View.buildLayout(app.game, safeTop(), safeBottom());
+    app.elapsed = 0;
+    app.changeAt = app.time;
+    app.lastInputAt = app.time;
+    app.bubbleHiddenAt = 0;
+    app.scene = 'play';
+  }
+
+  // ---------- 盘面变化后的统一处理 ----------
+  function afterChange() {
+    app.bubble = null;
+    app.hint = null;
+    app.analysisResult = null;
+    app.search = null;
+    app.changeAt = app.time;
+    app.bubbleHiddenAt = 0;
+    if (Rules.isComplete(app.game)) {
+      app.analysisState = 'idle';
+      sfx('done');
+    } else {
+      app.analysisState = 'pending';
+      app.analysisAt = app.time + ANALYSIS_DELAY;
+    }
+  }
+
+  function finishAnalysis(res) {
+    app.analysisState = 'done';
+    app.analysisResult = res;
+    app.analysisDoneAt = app.time;
+  }
+
+  function showBubble(reason) {
+    app.bubble = { reason: reason };
+    app.hint = null;
+    if (reason === 'hard') {
+      sfx('stuck');
+      app.shake.hit(4, 160);
+    } else {
+      sfx('hint');
+    }
+  }
+
+  function doHint() {
+    const g = app.game;
+    if (Rules.isComplete(g)) return;
+    const counts = Rules.remaining(g);
+    const quick = Solver.quickCheck(g.board, counts);
+    let sol = null;
+    if (!quick) {
+      const s = Solver.createSearch(g.board, counts, { nodeCap: 1500000 });
+      let guard = 0;
+      while (s.status === 'running' && guard++ < 4000) s.step(2000);
+      if (s.status === 'solvable' || s.status === 'counted') sol = s.solution[0];
+      if (s.status === 'unknown') {
+        toast('这一步有点复杂，先自己试试');
+        return;
+      }
+    }
+    if (!sol) {
+      toast('这样拼不满了，先撤一步吧');
+      return;
+    }
+    const p = g.pieces.find(function (q) { return !q.pos && q.type === sol.type; });
+    if (!p) return;
+    app.hint = { pieceI: p.i, cells: sol.cells, until: app.time + HINT_MS };
+    Rules.markHint(g);
+    app.bubble = null;
+    sfx('hint');
+  }
+
+  function doUndo() {
+    if (!app.game || app.result || app.carry) return false;
+    if (Rules.undo(app.game)) {
+      afterChange();
+      sfx('click');
+    }
+    return true;
+  }
+
+  // ---------- 输入 ----------
+  function hitAt(x, y) {
+    for (let i = app.hits.length - 1; i >= 0; i--) {
+      const h = app.hits[i];
+      if (x >= h.x && x <= h.x + h.w && y >= h.y && y <= h.y + h.h) return h;
+    }
+    return null;
+  }
+
+  function onButton(id) {
+    if (id === 'sound') {
+      Progress.setSound(app.progress, !app.progress.sound);
+      P.audio.setEnabled(app.progress.sound);
+      persist();
+      sfx('click');
+      return true;
+    }
+    if (app.scene === 'title') {
+      if (id === 'start') { sfx('click'); startLevel(Math.min(app.progress.unlocked, LEVELS.length - 1)); return true; }
+      if (id === 'orders') { sfx('click'); app.scene = 'orders'; return true; }
+      return false;
+    }
+    if (app.scene === 'orders') {
+      if (id === 'back') { sfx('click'); app.scene = 'title'; return true; }
+      if (id.indexOf('level-') === 0) {
+        const i = Number(id.slice(6));
+        if (Progress.isUnlocked(app.progress, i)) { sfx('click'); startLevel(i); }
+        return true;
+      }
+      return false;
+    }
+    if (app.scene !== 'play') return false;
+    if (app.result) {
+      if (id === 'next') { sfx('click'); startLevel(app.game.index + 1); return true; }
+      if (id === 'retry') { sfx('click'); startLevel(app.game.index); return true; }
+      if (id === 'to-orders') { sfx('click'); clearTable(); app.scene = 'orders'; return true; }
+      return false;
+    }
+    if (app.carry) return false;
+    if (id === 'undo' || id === 'bubble-undo') return doUndo();
+    if (id === 'reset') {
+      if (Rules.reset(app.game)) { afterChange(); sfx('click'); }
+      return true;
+    }
+    if (id === 'hint' || id === 'bubble-hint') { doHint(); return true; }
+    if (id === 'bubble-close') {
+      app.bubbleHiddenAt = app.time;
+      app.bubble = null;
+      sfx('click');
+      return true;
+    }
+    if (id === 'carry') {
+      if (Rules.isComplete(app.game)) {
+        app.carry = { t: 0, steps: 0, stamped: false };
+        app.analysisState = 'idle';
+      }
+      return true;
+    }
+    return false;
+  }
+
+  function pieceAt(x, y) {
+    const g = app.game;
+    const L = app.layout;
+    // 点在已放大圆饼的圆内就取大圆饼，哪怕该格属于角上的小方糕
+    for (let i = g.pieces.length - 1; i >= 0; i--) {
+      const p = g.pieces[i];
+      if (!p.pos || Shapes.kindOf(p.type) !== 'round' || p.type !== 'R3') continue;
+      const bd = Shapes.bounds(Shapes.cellsAt(p.type, p.rot));
+      const dx = x - (L.box.x + (p.pos.col + bd.w / 2) * L.cell);
+      const dy = y - (L.box.y + (p.pos.row + bd.h / 2) * L.cell);
+      const r = (bd.w * L.cell) / 2;
+      if (dx * dx + dy * dy <= r * r) return p;
+    }
+    const c = Math.floor((x - L.box.x) / L.cell);
+    const r = Math.floor((y - L.box.y) / L.cell);
+    if (r >= 0 && c >= 0 && r < g.board.h && c < g.board.w) {
+      const k = g.board.occ[r * g.board.w + c];
+      if (k >= 0) return g.pieces[k];
+    }
+    return null;
+  }
+
+  function trayPieceAt(x, y) {
+    const g = app.game;
+    for (let i = 0; i < g.pieces.length; i++) {
+      const p = g.pieces[i];
+      if (p.pos) continue;
+      const s = app.layout.slots[p.i];
+      if (x >= s.x && x <= s.x + s.w && y >= s.y && y <= s.y + s.h) return p;
+    }
+    return null;
+  }
+
+  function onDown(pt) {
+    app.lastInputAt = app.time;
+    const h = hitAt(pt.x, pt.y);
+    if (h && onButton(h.id)) return;
+    if (app.scene !== 'play' || app.result || app.carry) return;
+    const placed = pieceAt(pt.x, pt.y);
+    if (placed) { app.press = { piece: placed, x: pt.x, y: pt.y }; return; }
+    const tray = trayPieceAt(pt.x, pt.y);
+    if (tray) app.press = { piece: tray, x: pt.x, y: pt.y };
+  }
+
+  function beginDrag(pt) {
+    const pr = app.press;
+    const p = pr.piece;
+    const L = app.layout;
+    const bd = Shapes.bounds(Shapes.cellsAt(p.type, p.rot));
+    const fromPlaced = !!p.pos;
+    let was = null;
+    let x0;
+    let y0;
+    let size;
+    if (fromPlaced) {
+      x0 = L.box.x + p.pos.col * L.cell;
+      y0 = L.box.y + p.pos.row * L.cell;
+      size = L.cell;
+      was = Rules.pickup(app.game, p.i);
+    } else {
+      const s = L.slots[p.i];
+      size = L.tcell;
+      x0 = s.x + (s.w - bd.w * size) / 2;
+      y0 = s.y + (s.h - bd.h * size) / 2;
+    }
+    app.drag = {
+      piece: p,
+      fromPlaced: fromPlaced,
+      was: was,
+      // 用按下点（而不是第一次移动的位置）算抓取比例，快速拖动时点心不会相对手指跳位
+      fx: Fx.clamp((pr.x - x0) / (bd.w * size), 0.1, 0.9),
+      fy: Fx.clamp((pr.y - y0) / (bd.h * size), 0.1, 0.9),
+      x: pt.x,
+      y: pt.y - 40,
+      scale: fromPlaced ? 1 : L.tcell / L.cell,
+      cells: null,
+      valid: false,
+      row: -1,
+      col: -1,
+    };
+    app.taught.picked = true;
+    updateSnap();
+    sfx('pick');
+  }
+
+  function updateSnap() {
+    const d = app.drag;
+    const L = app.layout;
+    const bd = Shapes.bounds(Shapes.cellsAt(d.piece.type, d.piece.rot));
+    const left = d.x - d.fx * bd.w * L.cell;
+    const top = d.y - d.fy * bd.h * L.cell;
+    d.col = Math.round((left - L.box.x) / L.cell);
+    d.row = Math.round((top - L.box.y) / L.cell);
+    const cells = Board.fits(app.game.board, d.piece.type, d.piece.rot, d.row, d.col);
+    d.cells = cells || Board.cellsOf(app.game.board, d.piece.type, d.piece.rot, d.row, d.col);
+    d.valid = !!cells;
+  }
+
+  function endDrag() {
+    const d = app.drag;
+    app.drag = null;
+    return d;
+  }
+
+  function drop() {
+    const d = endDrag();
+    const p = d.piece;
+    const L = app.layout;
+    if (d.valid) {
+      const ok = d.fromPlaced ? Rules.dropMoved(app.game, p.i, d.row, d.col, d.was) : Rules.place(app.game, p.i, d.row, d.col);
+      if (ok || p.pos) {
+        afterChange();
+        app.pieceFx[p.i] = { t: 0 };
+        const bd = Shapes.bounds(Shapes.cellsAt(p.type, p.rot));
+        app.particles.burst(L.box.x + (p.pos.col + bd.w / 2) * L.cell, L.box.y + (p.pos.row + bd.h / 2) * L.cell, Art.crumbColor(p.type), 8, L.cell);
+        app.shake.hit(3, 120);
+        sfx('place');
+        P.haptics.tap();
+        app.taught.drag = true;
+        return;
+      }
+    }
+    // 放不下：回到原位
+    if (d.fromPlaced) Rules.restore(app.game, p.i, d.was.row, d.was.col, d.was.rot);
+    sfx('invalid');
+    app.shake.hit(2, 100);
+  }
+
+  function cancelDrag() {
+    const d = endDrag();
+    if (d && d.fromPlaced) Rules.restore(app.game, d.piece.i, d.was.row, d.was.col, d.was.rot);
+  }
+
+  function tap(pr) {
+    const p = pr.piece;
+    // 只有一种朝向的点心转不动：不抖动、不播音效、不计返工
+    if (Shapes.rotCount(p.type) === 1) return;
+    if (p.pos) {
+      if (Rules.rotatePlaced(app.game, p.i)) {
+        afterChange();
+        app.pieceFx[p.i] = { t: 0 };
+        sfx('rotate');
+        app.taught.rotate = true;
+      } else {
+        app.pieceFx[p.i] = { t: 0, kind: 'shake' };
+        sfx('invalid');
+      }
+      return;
+    }
+    if (Rules.rotateTray(app.game, p.i)) {
+      sfx('rotate');
+      app.taught.rotate = true;
+    }
+  }
+
+  function onMove(pt) {
+    app.lastInputAt = app.time;
+    if (app.press && !app.drag) {
+      const dx = pt.x - app.press.x;
+      const dy = pt.y - app.press.y;
+      if (dx * dx + dy * dy > 12 * 12) beginDrag(pt);
+    }
+    if (app.drag) {
+      app.drag.x = pt.x;
+      app.drag.y = pt.y - 40;
+      updateSnap();
+    }
+  }
+
+  function onUp(pt) {
+    app.lastInputAt = app.time;
+    if (app.carry) {
+      // 提盒验收播放期间点按可跳过（刚按下「提走」的那一次松手不算）
+      if (app.carry.t > 300) app.carry.t = CARRY_MS;
+      return;
+    }
+    if (app.drag) { drop(); app.press = null; return; }
+    if (app.press) { tap(app.press); app.press = null; }
+  }
+
+  function onCancel() {
+    if (app.drag) cancelDrag();
+    app.press = null;
+  }
+
+  P.input.on('down', function (pt) { P.audio.unlock(); onDown(pt); });
+  P.input.on('move', onMove);
+  P.input.on('up', onUp);
+  P.input.on('cancel', onCancel);
+
+  P.lifecycle.onHide(function () { onCancel(); });
+  P.lifecycle.onShow(function () { app.lastInputAt = app.time; });
+
+  // ---------- 每帧更新 ----------
+  function update(dt) {
+    app.time += dt;
+    app.tweens.update(dt);
+    app.particles.update(dt);
+    app.shake.update(dt);
+    for (const k in app.pieceFx) {
+      app.pieceFx[k].t += dt;
+      if (app.pieceFx[k].t > 200) delete app.pieceFx[k];
+    }
+    if (app.drag) app.drag.scale += (1 - app.drag.scale) * Math.min(1, dt / 60);
+
+    if (app.scene !== 'play') return;
+    const g = app.game;
+
+    if (app.carry) {
+      const c = app.carry;
+      c.t += dt;
+      const steps = Math.max(0, Math.min(4, Math.floor((c.t - 350) / 300) + 1));
+      if (steps > c.steps && c.t < 1550) { c.steps = steps; sfx('step'); app.shake.hit(5, 120); }
+      if (!c.stamped && c.t >= 1300) { c.stamped = true; sfx('stamp'); app.shake.hit(6, 160); }
+      if (c.t >= CARRY_MS) finishCarry();
+      return;
+    }
+    if (app.result) {
+      app.result.t += dt;
+      const r = app.result;
+      const due = Math.max(0, Math.min(r.stars, Math.floor((r.t - 250) / 260) + 1));
+      if (r.t >= 250 && due > r.played) { r.played = due; sfx('star'); }
+      return;
+    }
+
+    if (!P.lifecycle.isHidden()) app.elapsed += dt;
+
+    // 盘面分析：延后开始、每帧限量、总预算封顶
+    if (app.analysisState === 'pending' && app.time >= app.analysisAt) {
+      const res = Solver.analyze(g.board, Rules.remaining(g));
+      if (res.status !== 'running') finishAnalysis(res);
+      else {
+        app.search = res.search;
+        app.searchStarted = app.time;
+        app.analysisState = 'running';
+      }
+    }
+    if (app.analysisState === 'running') {
+      app.search.step(STEP_NODES);
+      if (app.search.status !== 'running') finishAnalysis(app.search);
+      else if (app.time - app.searchStarted > ANALYSIS_MS) finishAnalysis({ status: 'unknown' });
+    }
+
+    // 求助气泡
+    const res = app.analysisResult;
+    if (res && res.status === 'unsolvable' && !app.bubble) {
+      if (res.tier === 'hard') {
+        if (app.time - app.changeAt >= 260 && app.bubbleHiddenAt < app.changeAt) showBubble('hard');
+      } else {
+        const since = Math.max(app.lastInputAt, app.analysisDoneAt, app.bubbleHiddenAt);
+        if (app.time - since >= IDLE_MS) showBubble('soft');
+      }
+    }
+  }
+
+  function finishCarry() {
+    const g = app.game;
+    const stamps = Rules.stamps(g);
+    Progress.recordResult(app.progress, g.level, g.index, Rules.stars(g));
+    persist();
+    app.result = { t: 0, played: 0, stars: Rules.stars(g), stamps: stamps, time: app.elapsed, rework: g.rework, hints: g.hints };
+    app.carry = null;
+  }
+
+  // ---------- 主循环 ----------
+  let last = 0;
+  let fpsFrames = 0;
+  let fpsTime = 0;
+  function frame(ts) {
+    const dt = Math.min(50, last ? ts - last : 16);
+    last = ts;
+    if (app.showFps) {
+      fpsFrames++;
+      fpsTime += dt;
+      if (fpsTime >= 500) {
+        app.fpsText = Math.round((fpsFrames * 1000) / fpsTime) + ' fps';
+        fpsFrames = 0;
+        fpsTime = 0;
+      }
+    }
+    update(dt);
+    app.hits.length = 0;
+    View.draw(ctx, app);
+    P.requestFrame(frame);
+  }
+
+  refit();
+  // 调试句柄：仅在地址带 ?debug 时暴露，供自动化验证读取状态
+  if (P.queryFlag('debug')) globalThis.__tbt = app;
+  P.requestFrame(frame);
+})();
+
+</script>
+</body>
+</html>

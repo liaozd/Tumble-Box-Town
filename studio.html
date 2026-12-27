@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>不碎点心铺 · 摆盘台</title>
+<style>
+html,body{margin:0;padding:0;height:100%;background:#f7e8d0;overflow:hidden;overscroll-behavior:none}
+canvas{display:block;touch-action:none;-webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent}
+#bar{position:fixed;left:0;right:0;bottom:0;display:flex;gap:8px;align-items:center;padding:8px 10px calc(8px + env(safe-area-inset-bottom));background:rgba(255,250,240,0.92);border-top:1px solid #e2d2b4;z-index:2}
+#bar button{flex:none;padding:10px 14px;font-size:15px;border:1px solid #d9bf92;border-radius:10px;background:#fffaf0;color:#4a2c14}
+#json{flex:1;height:56px;font-size:12px;font-family:ui-monospace,monospace;border:1px solid #d9bf92;border-radius:8px;padding:6px;display:none;background:#fffdf7}
+#bar.showing #json{display:block}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="bar">
+  <button id="b-export">导出</button>
+  <button id="b-load">载入</button>
+  <button id="b-clear">清空</button>
+  <textarea id="json" spellcheck="false" placeholder="导出的摆法 JSON 会出现在这里；粘贴后点「载入」可还原"></textarea>
+</div>
+<script src="game/core/mask.js"></script>
+<script src="game/core/shapes2.js"></script>
+<script src="game/core/snugrules.js"></script>
+<script src="game/core/snap.js"></script>
+<script src="game/render/fx.js"></script>
+<script src="game/render/studioview.js"></script>
+<script src="game/platform/web.js"></script>
+<script src="game/studio.js"></script>
+</body>
+</html>

@@ -1,0 +1,21 @@
+# Local environment and secrets
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+
+# macOS and editor artifacts
+.DS_Store
+.idea/
+.vscode/
+
+# Dependencies, coverage, and logs
+node_modules/
+coverage/
+*.log
+
+# Internal research data and source snapshot
+/research/
+/.zcode/
