@@ -131,19 +131,10 @@ test('拖拽已放点心落位：新位置计返工、原位不计、放不下�
   assert.equal(g.rework, 1);
 });
 
-test('大圆饼四角只能由小方糕填满', () => {
-  // 3×3：大圆饼居中后，四个角是空格
-  const lv = { id: 't3', tiling: ['ACB', 'CCC', 'DCE'], pieces: { A: 'S1', B: 'S1', C: 'R3', D: 'S1', E: 'S1' } };
+test('大圆饼单独放满 3×3 即完成，不需要小方糕补角', () => {
+  const lv = { id: 't3', tiling: ['AAA', 'AAA', 'AAA'], pieces: { A: 'R3' } };
   const g = R.createGame(lv);
-  assert.ok(R.place(g, 2, 0, 0));
-  assert.equal(g.board.occ[0], B.EMPTY, '角格为空');
-  // 除小方糕外，任何点心都放不进剩下的四个角
-  ['I2', 'I3', 'I4', 'O', 'S3', 'R2', 'L6'].forEach((t) => assert.equal(B.hasAnyPlacement(g.board, t), false, t));
-  assert.equal(B.hasAnyPlacement(g.board, 'S1'), true);
-  // 四块小方糕各放进一角，正好填满
   assert.ok(R.place(g, 0, 0, 0));
-  assert.ok(R.place(g, 1, 0, 2));
-  assert.ok(R.place(g, 3, 2, 0));
-  assert.ok(R.place(g, 4, 2, 2));
+  assert.equal(B.emptyCount(g.board), 0, '九格全部占满');
   assert.equal(R.isComplete(g), true);
 });

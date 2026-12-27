@@ -165,13 +165,10 @@
     return { sx: 1 + 0.16 * Math.sin(p * Math.PI), sy: 1 - 0.24 * Math.sin(p * Math.PI), dx: 0 };
   }
 
-  // 已放点心按占格数从小到大画：小方糕先画，大圆饼压在它四角的小方糕上面
   function drawPlaced(ctx, app, ox, oy) {
     const L = app.layout;
     const cell = L.cell;
-    app.game.pieces.slice().sort(function (a, b) {
-      return Shapes.size(a.type) - Shapes.size(b.type) || a.i - b.i;
-    }).forEach(function (p) {
+    app.game.pieces.forEach(function (p) {
       if (!p.pos || (app.drag && app.drag.piece === p)) return;
       const x = L.box.x + ox + p.pos.col * cell;
       const y = L.box.y + oy + p.pos.row * cell;
@@ -403,7 +400,6 @@
     if (!lv.teach) return '';
     if (lv.teach === 'drag' && !app.taught.drag) return '把点心拖进盒子里';
     if (lv.teach === 'rotate' && app.taught.picked && !app.taught.rotate) return '点一下可以转个方向';
-    if (lv.teach === 'tuck' && !Rules.isComplete(app.game)) return '把小方糕塞进大圆饼的四个角';
     return '';
   }
 

@@ -1,7 +1,8 @@
 /* 10 个订单。参考解中一个字母代表一块点心，# 为卡槽。
  * 参考解已用脚本验证：格子覆盖完整、每个字母都是对应拼块的旋转、格数守恒、可拼满。
  * startRot 是托盘上的初始朝向下标（0 为横放）。
- * 一块小方糕 = 一格；大圆饼占 3×3 去四角，四角由小方糕填满。 */
+ * 一块小方糕 = 一格；圆饼按同尺寸方糕占格（中圆 2×2、大圆 3×3）。
+ * 十单都不使用卡槽（#）：盒子里的方块看着像柱子，用户要求取消。 */
 (function () {
   'use strict';
 
@@ -12,9 +13,9 @@
       tiling: ['AAB', 'AAB'], pieces: { A: 'O', B: 'I2' }, startRot: { B: 1 },
     },
     {
-      id: 'o02', teach: 'tuck',
+      id: 'o02', teach: 'rotate',
       customer: { name: '拼单同事', want: '下午茶拼单，一人一块，少一块要打架', praise: '严丝合缝，全组投来羡慕的目光' },
-      tiling: ['ACB', 'CCC', 'DCE'], pieces: { A: 'S1', B: 'S1', C: 'R3', D: 'S1', E: 'S1' },
+      tiling: ['AAB', 'AAB', 'CCB', 'CCB'], pieces: { A: 'R2', B: 'I4', C: 'R2' },
     },
     {
       id: 'o03', teach: 'rotate',
@@ -34,7 +35,7 @@
     {
       id: 'o06',
       customer: { name: '室友', want: '说好平摊的，谁也别多拿', praise: '零空隙，公平得让人想哭' },
-      tiling: ['ABCDD', 'BBBDD', 'EBFDD', 'GGGHH', 'GGGHH'], pieces: { A: 'S1', B: 'R3', C: 'S1', D: 'L6', E: 'S1', F: 'S1', G: 'L6', H: 'R2' },
+      tiling: ['AAABB', 'AAABB', 'AAABB', 'CCCDD', 'CCCDD'], pieces: { A: 'R3', B: 'L6', C: 'L6', D: 'R2' },
     },
     {
       id: 'o07',
@@ -44,18 +45,18 @@
     {
       id: 'o08',
       customer: { name: '房东', want: '下个月……你懂的', praise: '提得稳，住得也稳' },
-      tiling: ['AAABB', 'AAABB', 'CC#DD', 'CCEEE', 'FFEEE'], pieces: { A: 'L6', B: 'R2', C: 'R2', D: 'I2', E: 'L6', F: 'I2' },
+      tiling: ['AAABB', 'AAABB', 'AAACC', 'DDDCC', 'DDDEE'], pieces: { A: 'S3', B: 'R2', C: 'R2', D: 'L6', E: 'I2' },
     },
     {
       id: 'o09',
       customer: { name: '前同事', want: '十年没见，压压惊', praise: '一路颠簸一块没碎，你这十年过得挺稳' },
-      tiling: ['AAABFC', 'AAAFFF', 'AAADFE', 'GGHHII', 'GGHHII', 'GGHHII'], pieces: { A: 'S3', B: 'S1', C: 'S1', D: 'S1', E: 'S1', F: 'R3', G: 'L6', H: 'L6', I: 'L6' },
+      tiling: ['AAABBB', 'AAABBB', 'AAABBB', 'CCDDEE', 'CCDDEE', 'FFFGGG'], pieces: { A: 'S3', B: 'R3', C: 'R2', D: 'R2', E: 'R2', F: 'I3', G: 'I3' },
     },
     {
       id: 'o10',
       customer: { name: '自己', want: '打工人，也该吃点好的', praise: '这一盒，是你自己码的人生' },
-      tiling: ['AAABCDE', 'AAACCCE', 'AAAFCGE', 'HHH#III', 'HHHJIII', 'KKKJLLL', 'KKKJLLL'],
-      pieces: { A: 'S3', B: 'S1', C: 'R3', D: 'S1', E: 'I3', F: 'S1', G: 'S1', H: 'L6', I: 'L6', J: 'I3', K: 'L6', L: 'L6' },
+      tiling: ['AAABBBC', 'AAABBBC', 'AAABBBC', 'DDEEEEC', 'DDFFFGG', 'HHFFFGG', 'HHFFFGG'],
+      pieces: { A: 'S3', B: 'S3', C: 'I4', D: 'R2', E: 'I4', F: 'R3', G: 'L6', H: 'R2' },
     },
   ];
 

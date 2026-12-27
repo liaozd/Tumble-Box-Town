@@ -8,12 +8,12 @@
 
 ## What Changes
 
-- **精简点心词汇表**：只剩九种——小方糕 1×1、中方糕 2×2、大方糕 3×3、中圆饼 2×2、大圆饼 3×3 去四角、长条 1×2 / 1×3 / 1×4、长方 2×3。去掉 `L4 T4 S4 Z4 P5`。
-- **大圆饼四角留空**：大圆饼占 3×3 的中间 5 格，四个角只能由小方糕填满。画面上大饼压在角上的小方糕上，盒底完全不露；这是唯一让圆「真的圆」又不露缝、还能给拼图加结构的做法（最初版设计文档的实测结论：直条是万能补丁，难度必须来自非矩形形状）。
+- **精简点心词汇表**：只剩九种——小方糕 1×1、中方糕 2×2、大方糕 3×3、中圆饼 2×2、大圆饼 3×3、长条 1×2 / 1×3 / 1×4、长方 2×3。去掉 `L4 T4 S4 Z4 P5`。
+- **圆形按同尺寸方糕占格**：圆饼占格与同尺寸的方糕完全相同（中圆 2×2、大圆 3×3），只是画成整圆、四角垫纸托。最初的做法是大圆饼占 3×3 去四角的十字、四角各压一块小方糕，用户觉得不好看，要求「圆形就当正方形处理」。
 - **整块平滑轮廓**：点心不再逐格画方块，每块画成一条连续的圆 / 圆角方 / 圆角长条，带伪 3D 的落影与侧面。拖动预览同样是平滑轮廓。
-- **小件垫在大圆饼下**：已放点心按占格数从小到大绘制。
 - **修复单朝向点心的旋转 bug**：对只有一种朝向的点心点一下「旋转」，原来会白记一次返工、丢一颗星。
-- **十个新订单**：盒子 3×2 到 7×7，件数 2 到 14，新元素逐单引入（大圆 + 四角小方 → 旋转 → 长方 → 中圆 → 1×4 长条 → 缺口 → 综合）。
+- **修复求解器放过「多一块」清单的 bug**：清单比盒子多一块时，原来会悄悄丢掉一块并报可解。
+- **十个新订单**：盒子 3×2 到 7×7，件数 2 到 8，新元素逐单引入（中圆 + 长条酥 + 旋转 → 大方糕 → 长方 → 大圆饼 → 综合）。
 - **非目标**：删除或修改两套试验（姿态切片、摆盘台）的任何文件；立体竖立；自动排盒；正式美术。
 - **BREAKING（仅开发数据）**：拼块 id `L4 T4 S4 Z4 P5` 被移除，旧订单数据全部替换。
 
@@ -25,13 +25,13 @@
 
 ### Modified Capabilities
 
-- `order-packing`：点心词汇表换成九种基本形状；新增「大圆饼四角留空」「落点按最近格对齐」「单朝向点心旋转不计返工」「整块平滑轮廓」「小件垫在大圆饼下」的要求。
+- `order-packing`：点心词汇表换成九种基本形状；新增「圆形按同尺寸方糕占格」「圆饼垫纸托」「落点按最近格对齐」「单朝向点心旋转不计返工」「整块平滑轮廓」的要求。
 - `level-progression`：十单的盒子尺寸、件数与新元素出现顺序按新词汇表重排。
 
 （这两个能力的基础规格尚未归档，在 `pastry-box-packing-mvp` 变更里；本变更以追加要求的形式写入。）
 
 ## Impact
 
-- **修改**：`game/core/shapes.js`（词汇表）、`game/core/rules.js`（旋转保护）、`game/core/levels.js`（十单）、`game/render/art.js`（整块轮廓、`drawGhost`）、`game/render/view.js`（绘制顺序、预览、引导文案）、`game/app.js`（`pieceAt` 轮廓优先）、`test/shapes.test.js`、`test/rules.test.js`、`test/solver.test.js`、`test/levels.test.js`、`AGENTS.md`、`README.md`，以及重新生成的 `dist/tumble-box-town.html`。
-- **不动**：`game/core/board.js`、`solver.js`、`progress.js`、`game/platform/web.js`、`index.html`、`build.js`，以及两套试验的全部文件。
+- **修改**：`game/core/shapes.js`（词汇表）、`game/core/rules.js`（旋转保护）、`game/core/solver.js`（面积守卫）、`game/core/levels.js`（十单）、`game/render/art.js`（整块轮廓、`drawGhost`）、`game/render/view.js`（预览、引导文案）、`game/app.js`、`test/shapes.test.js`、`test/rules.test.js`、`test/solver.test.js`、`test/levels.test.js`、`AGENTS.md`、`README.md`，以及重新生成的 `dist/tumble-box-town.html`。
+- **不动**：`game/core/board.js`、`progress.js`、`game/platform/web.js`、`index.html`、`build.js`，以及两套试验的全部文件。
 - **暂停的变更**：`pose-packing-spike`（11/11）、`snug-packing-spike`（10/12）、`unit-grid-snapping`（13/15）的方向被用户否定，未完成的任务不再进行；代码保留不删，待用户决定去留。

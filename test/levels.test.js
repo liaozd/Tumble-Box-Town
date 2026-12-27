@@ -41,18 +41,19 @@ test('每单：尺寸、覆盖、字母对应、格数守恒、可拼满', () =>
   });
 });
 
-test('难度递进：盒子 3×2 起、7×7 止，件数 2 到 12，新元素依次出现', () => {
+test('难度递进：盒子 3×2 起、7×7 止，件数 2 到 8，新元素依次出现', () => {
   const first = {};
   LEVELS.forEach((l, i) => {
-    Object.values(l.pieces).concat(R.holesOf(l).length ? ['#'] : []).forEach((t) => {
+    assert.deepEqual(R.holesOf(l), [], l.id + ' 不应有卡槽');
+    Object.values(l.pieces).forEach((t) => {
       if (first[t] == null) first[t] = i + 1;
     });
   });
   assert.equal(R.dims(LEVELS[0]).w * 10 + R.dims(LEVELS[0]).h, 32);
   assert.deepEqual(R.dims(LEVELS[9]), { w: 7, h: 7 });
   assert.equal(R.createGame(LEVELS[0]).pieces.length, 2);
-  assert.equal(R.createGame(LEVELS[9]).pieces.length, 12);
-  assert.deepEqual([first.R3, first.S3, first.L6, first.R2, first.I4, first['#']], [2, 3, 4, 5, 7, 8]);
+  assert.equal(R.createGame(LEVELS[9]).pieces.length, 8);
+  assert.deepEqual([first.R2, first.I4, first.S3, first.L6, first.R3], [2, 2, 3, 4, 6]);
 });
 
 test('第 1 单不旋转即可完成；第 3 单不转长条就填不满', () => {
@@ -85,10 +86,18 @@ test('第 1 单不旋转即可完成；第 3 单不转长条就填不满', () =>
   });
 });
 
-test('第 2 单只有一种摆法', () => {
+test('第 2 单恰好两种摆法，且长条酥必须转成竖的', () => {
   const g = R.createGame(LEVELS[1]);
   const counts = {};
   g.pieces.forEach((p) => { counts[p.type] = (counts[p.type] || 0) + 1; });
   const r = Sv.solveSync(g.board, counts, { maxSolutions: 50 });
-  assert.equal(r.count, 1);
+  assert.equal(r.count, 2);
+  // 盒子只有 3 格宽：横放的 1×4 长条酥无处可放，竖放有处可放
+  const spots = (o) => {
+    let n = 0;
+    for (let r = 0; r < 4; r++) for (let c = 0; c < 3; c++) if (B.fits(g.board, 'I4', o, r, c)) n++;
+    return n;
+  };
+  assert.equal(spots(0), 0, '横放应放不进');
+  assert.ok(spots(1) > 0, '竖放有处可放');
 });

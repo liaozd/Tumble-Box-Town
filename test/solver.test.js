@@ -22,13 +22,22 @@ test('不可拼满的盘面返回 unsolvable', () => {
   assert.equal(Sv.solveSync(b, { I3: 2 }).status, 'unsolvable');
 });
 
+test('点心总格数与空格数对不上时直接判死局，不能靠丢掉一块凑出解', () => {
+  // 7×7 = 49 格，清单却占了 51 格：多出一块也放不进，更不可能正好填满
+  const r = Sv.solveSync(B.create(7, 7, []), { S3: 2, R3: 1, L6: 2, R2: 2, I4: 1 });
+  assert.equal(r.status, 'unsolvable');
+  assert.equal(r.solution, null);
+  // 反过来少一块同理
+  assert.equal(Sv.solveSync(B.create(3, 3, []), { S3: 1, S1: 1 }).status, 'unsolvable');
+});
+
 test('预算极小时返回未知，且不改动调用方的盘面', () => {
   const b = B.create(6, 8, []);
   const before = B.snapshot(b);
-  const r = Sv.solveSync(b, { S3: 2, R3: 2, S1: 8, L6: 2 }, { nodeCap: 0 });
+  const r = Sv.solveSync(b, { S3: 2, R3: 2, L6: 2 }, { nodeCap: 0 });
   assert.equal(r.status, 'unknown');
   assert.deepEqual(Array.from(B.snapshot(b)), Array.from(before));
-  const s = Sv.createSearch(b, { S3: 2, R3: 2, S1: 8, L6: 2 });
+  const s = Sv.createSearch(b, { S3: 2, R3: 2, L6: 2 });
   let guard = 0;
   while (s.status === 'running' && guard++ < 1000) s.step(1000);
   assert.equal(s.status, 'solvable', '分段推进应能得到同一结论');

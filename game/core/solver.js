@@ -123,7 +123,14 @@
     }
 
     const root = firstEmpty();
-    if (root < 0) {
+    // 精确覆盖：点心总格数必须等于空格数，多一块或少一块都不可能拼满
+    let total = 0;
+    for (let i = 0; i < types.length; i++) total += sizes[i] * cnt[i];
+    let empty = 0;
+    for (let i = 0; i < N; i++) if (!occ[i]) empty++;
+    if (total !== empty) {
+      search.status = 'unsolvable';
+    } else if (root < 0) {
       search.status = 'solvable';
       search.solution = [];
     } else if (!areaFeasible()) {

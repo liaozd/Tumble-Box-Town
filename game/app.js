@@ -258,16 +258,6 @@
   function pieceAt(x, y) {
     const g = app.game;
     const L = app.layout;
-    // 点在已放大圆饼的圆内就取大圆饼，哪怕该格属于角上的小方糕
-    for (let i = g.pieces.length - 1; i >= 0; i--) {
-      const p = g.pieces[i];
-      if (!p.pos || Shapes.kindOf(p.type) !== 'round' || p.type !== 'R3') continue;
-      const bd = Shapes.bounds(Shapes.cellsAt(p.type, p.rot));
-      const dx = x - (L.box.x + (p.pos.col + bd.w / 2) * L.cell);
-      const dy = y - (L.box.y + (p.pos.row + bd.h / 2) * L.cell);
-      const r = (bd.w * L.cell) / 2;
-      if (dx * dx + dy * dy <= r * r) return p;
-    }
     const c = Math.floor((x - L.box.x) / L.cell);
     const r = Math.floor((y - L.box.y) / L.cell);
     if (r >= 0 && c >= 0 && r < g.board.h && c < g.board.w) {

@@ -16,8 +16,8 @@ canvas{display:block;touch-action:none;-webkit-user-select:none;user-select:none
 /* 拼块定义：格坐标、归一化、旋转与去重后的朝向。
  * 拼块只能旋转、不能翻转。
  * 只有九种基本点心：小方糕 1×1、中方糕 2×2、大方糕 3×3、中圆饼 2×2、
- * 大圆饼 3×3 去四角、长条 1×2 / 1×3 / 1×4、长方 2×3。
- * 大圆饼的四角是空格，只能由小方糕填满。 */
+ * 大圆饼 3×3、长条 1×2 / 1×3 / 1×4、长方 2×3。
+ * 圆饼按同尺寸方糕占格（中圆 2×2、大圆 3×3），画面上垫纸托补住四角。 */
 (function () {
   'use strict';
 
@@ -30,7 +30,7 @@ canvas{display:block;touch-action:none;-webkit-user-select:none;user-select:none
     O:  [[0, 0], [0, 1], [1, 0], [1, 1]],
     S3: [[0, 0], [0, 1], [0, 2], [1, 0], [1, 1], [1, 2], [2, 0], [2, 1], [2, 2]],
     R2: [[0, 0], [0, 1], [1, 0], [1, 1]],
-    R3: [[0, 1], [1, 0], [1, 1], [1, 2], [2, 1]],
+    R3: [[0, 0], [0, 1], [0, 2], [1, 0], [1, 1], [1, 2], [2, 0], [2, 1], [2, 2]],
     L6: [[0, 0], [0, 1], [0, 2], [1, 0], [1, 1], [1, 2]],
   };
 
@@ -356,7 +356,14 @@ canvas{display:block;touch-action:none;-webkit-user-select:none;user-select:none
     }
 
     const root = firstEmpty();
-    if (root < 0) {
+    // 精确覆盖：点心总格数必须等于空格数，多一块或少一块都不可能拼满
+    let total = 0;
+    for (let i = 0; i < types.length; i++) total += sizes[i] * cnt[i];
+    let empty = 0;
+    for (let i = 0; i < N; i++) if (!occ[i]) empty++;
+    if (total !== empty) {
+      search.status = 'unsolvable';
+    } else if (root < 0) {
       search.status = 'solvable';
       search.solution = [];
     } else if (!areaFeasible()) {
@@ -444,7 +451,8 @@ canvas{display:block;touch-action:none;-webkit-user-select:none;user-select:none
 /* 10 个订单。参考解中一个字母代表一块点心，# 为卡槽。
  * 参考解已用脚本验证：格子覆盖完整、每个字母都是对应拼块的旋转、格数守恒、可拼满。
  * startRot 是托盘上的初始朝向下标（0 为横放）。
- * 一块小方糕 = 一格；大圆饼占 3×3 去四角，四角由小方糕填满。 */
+ * 一块小方糕 = 一格；圆饼按同尺寸方糕占格（中圆 2×2、大圆 3×3）。
+ * 十单都不使用卡槽（#）：盒子里的方块看着像柱子，用户要求取消。 */
 (function () {
   'use strict';
 
@@ -455,9 +463,9 @@ canvas{display:block;touch-action:none;-webkit-user-select:none;user-select:none
       tiling: ['AAB', 'AAB'], pieces: { A: 'O', B: 'I2' }, startRot: { B: 1 },
     },
     {
-      id: 'o02', teach: 'tuck',
+      id: 'o02', teach: 'rotate',
       customer: { name: '拼单同事', want: '下午茶拼单，一人一块，少一块要打架', praise: '严丝合缝，全组投来羡慕的目光' },
-      tiling: ['ACB', 'CCC', 'DCE'], pieces: { A: 'S1', B: 'S1', C: 'R3', D: 'S1', E: 'S1' },
+      tiling: ['AAB', 'AAB', 'CCB', 'CCB'], pieces: { A: 'R2', B: 'I4', C: 'R2' },
     },
     {
       id: 'o03', teach: 'rotate',
@@ -477,7 +485,7 @@ canvas{display:block;touch-action:none;-webkit-user-select:none;user-select:none
     {
       id: 'o06',
       customer: { name: '室友', want: '说好平摊的，谁也别多拿', praise: '零空隙，公平得让人想哭' },
-      tiling: ['ABCDD', 'BBBDD', 'EBFDD', 'GGGHH', 'GGGHH'], pieces: { A: 'S1', B: 'R3', C: 'S1', D: 'L6', E: 'S1', F: 'S1', G: 'L6', H: 'R2' },
+      tiling: ['AAABB', 'AAABB', 'AAABB', 'CCCDD', 'CCCDD'], pieces: { A: 'R3', B: 'L6', C: 'L6', D: 'R2' },
     },
     {
       id: 'o07',
@@ -487,18 +495,18 @@ canvas{display:block;touch-action:none;-webkit-user-select:none;user-select:none
     {
       id: 'o08',
       customer: { name: '房东', want: '下个月……你懂的', praise: '提得稳，住得也稳' },
-      tiling: ['AAABB', 'AAABB', 'CC#DD', 'CCEEE', 'FFEEE'], pieces: { A: 'L6', B: 'R2', C: 'R2', D: 'I2', E: 'L6', F: 'I2' },
+      tiling: ['AAABB', 'AAABB', 'AAACC', 'DDDCC', 'DDDEE'], pieces: { A: 'S3', B: 'R2', C: 'R2', D: 'L6', E: 'I2' },
     },
     {
       id: 'o09',
       customer: { name: '前同事', want: '十年没见，压压惊', praise: '一路颠簸一块没碎，你这十年过得挺稳' },
-      tiling: ['AAABFC', 'AAAFFF', 'AAADFE', 'GGHHII', 'GGHHII', 'GGHHII'], pieces: { A: 'S3', B: 'S1', C: 'S1', D: 'S1', E: 'S1', F: 'R3', G: 'L6', H: 'L6', I: 'L6' },
+      tiling: ['AAABBB', 'AAABBB', 'AAABBB', 'CCDDEE', 'CCDDEE', 'FFFGGG'], pieces: { A: 'S3', B: 'R3', C: 'R2', D: 'R2', E: 'R2', F: 'I3', G: 'I3' },
     },
     {
       id: 'o10',
       customer: { name: '自己', want: '打工人，也该吃点好的', praise: '这一盒，是你自己码的人生' },
-      tiling: ['AAABCDE', 'AAACCCE', 'AAAFCGE', 'HHH#III', 'HHHJIII', 'KKKJLLL', 'KKKJLLL'],
-      pieces: { A: 'S3', B: 'S1', C: 'R3', D: 'S1', E: 'I3', F: 'S1', G: 'S1', H: 'L6', I: 'L6', J: 'I3', K: 'L6', L: 'L6' },
+      tiling: ['AAABBBC', 'AAABBBC', 'AAABBBC', 'DDEEEEC', 'DDFFFGG', 'HHFFFGG', 'HHFFFGG'],
+      pieces: { A: 'S3', B: 'S3', C: 'I4', D: 'R2', E: 'I4', F: 'R3', G: 'L6', H: 'R2' },
     },
   ];
 
@@ -941,7 +949,7 @@ canvas{display:block;touch-action:none;-webkit-user-select:none;user-select:none
     R3: ['#d96a56', '#ad3a30', '#5e1713'],
     L6: ['#dca877', '#b96c26', '#6a3a0c'],
   };
-  // 中圆饼垫的纸托
+  // 圆饼垫的纸托
   const CUP = '#e4cd98';
 
   function rr(ctx, x, y, w, h, r) {
@@ -976,8 +984,8 @@ canvas{display:block;touch-action:none;-webkit-user-select:none;user-select:none
       ctx.arc(w / 2, h / 2 + dy, Math.min(w, h) / 2, 0, Math.PI * 2);
       return { w: w, h: h };
     }
-    // 大圆饼不放大，免得多压住角上的小方糕；其余放大一点，邻块之间不露衬纸
-    const grow = type === 'R3' ? 0 : cell * 0.02;
+    // 其余放大一点，邻块之间不露衬纸
+    const grow = cell * 0.02;
     const r = kind === 'bar' ? cell * 0.28 : kind === 'rect' ? cell * 0.22 : cell * 0.16;
     rr(ctx, -grow, -grow + dy, w + grow * 2, h + grow * 2, r);
     return { w: w, h: h };
@@ -995,8 +1003,8 @@ canvas{display:block;touch-action:none;-webkit-user-select:none;user-select:none
     ctx.save();
     if (opts.alpha != null) ctx.globalAlpha = opts.alpha;
 
-    // 中圆饼：先垫一块纸托，四角不露盒底
-    if (type === 'R2') {
+    // 圆饼：先垫一块纸托，四角不露盒底
+    if (kind === 'round') {
       ctx.fillStyle = 'rgba(90,45,10,0.12)';
       rr(ctx, w * 0.03, h * 0.03 + off * 0.6, w * 0.94, h * 0.94, cell * 0.2);
       ctx.fill();
@@ -1263,13 +1271,10 @@ canvas{display:block;touch-action:none;-webkit-user-select:none;user-select:none
     return { sx: 1 + 0.16 * Math.sin(p * Math.PI), sy: 1 - 0.24 * Math.sin(p * Math.PI), dx: 0 };
   }
 
-  // 已放点心按占格数从小到大画：小方糕先画，大圆饼压在它四角的小方糕上面
   function drawPlaced(ctx, app, ox, oy) {
     const L = app.layout;
     const cell = L.cell;
-    app.game.pieces.slice().sort(function (a, b) {
-      return Shapes.size(a.type) - Shapes.size(b.type) || a.i - b.i;
-    }).forEach(function (p) {
+    app.game.pieces.forEach(function (p) {
       if (!p.pos || (app.drag && app.drag.piece === p)) return;
       const x = L.box.x + ox + p.pos.col * cell;
       const y = L.box.y + oy + p.pos.row * cell;
@@ -1501,7 +1506,6 @@ canvas{display:block;touch-action:none;-webkit-user-select:none;user-select:none
     if (!lv.teach) return '';
     if (lv.teach === 'drag' && !app.taught.drag) return '把点心拖进盒子里';
     if (lv.teach === 'rotate' && app.taught.picked && !app.taught.rotate) return '点一下可以转个方向';
-    if (lv.teach === 'tuck' && !Rules.isComplete(app.game)) return '把小方糕塞进大圆饼的四个角';
     return '';
   }
 
@@ -2113,16 +2117,6 @@ canvas{display:block;touch-action:none;-webkit-user-select:none;user-select:none
   function pieceAt(x, y) {
     const g = app.game;
     const L = app.layout;
-    // 点在已放大圆饼的圆内就取大圆饼，哪怕该格属于角上的小方糕
-    for (let i = g.pieces.length - 1; i >= 0; i--) {
-      const p = g.pieces[i];
-      if (!p.pos || Shapes.kindOf(p.type) !== 'round' || p.type !== 'R3') continue;
-      const bd = Shapes.bounds(Shapes.cellsAt(p.type, p.rot));
-      const dx = x - (L.box.x + (p.pos.col + bd.w / 2) * L.cell);
-      const dy = y - (L.box.y + (p.pos.row + bd.h / 2) * L.cell);
-      const r = (bd.w * L.cell) / 2;
-      if (dx * dx + dy * dy <= r * r) return p;
-    }
     const c = Math.floor((x - L.box.x) / L.cell);
     const r = Math.floor((y - L.box.y) / L.cell);
     if (r >= 0 && c >= 0 && r < g.board.h && c < g.board.w) {

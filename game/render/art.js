@@ -18,7 +18,7 @@
     R3: ['#d96a56', '#ad3a30', '#5e1713'],
     L6: ['#dca877', '#b96c26', '#6a3a0c'],
   };
-  // 中圆饼垫的纸托
+  // 圆饼垫的纸托
   const CUP = '#e4cd98';
 
   function rr(ctx, x, y, w, h, r) {
@@ -53,8 +53,8 @@
       ctx.arc(w / 2, h / 2 + dy, Math.min(w, h) / 2, 0, Math.PI * 2);
       return { w: w, h: h };
     }
-    // 大圆饼不放大，免得多压住角上的小方糕；其余放大一点，邻块之间不露衬纸
-    const grow = type === 'R3' ? 0 : cell * 0.02;
+    // 其余放大一点，邻块之间不露衬纸
+    const grow = cell * 0.02;
     const r = kind === 'bar' ? cell * 0.28 : kind === 'rect' ? cell * 0.22 : cell * 0.16;
     rr(ctx, -grow, -grow + dy, w + grow * 2, h + grow * 2, r);
     return { w: w, h: h };
@@ -72,8 +72,8 @@
     ctx.save();
     if (opts.alpha != null) ctx.globalAlpha = opts.alpha;
 
-    // 中圆饼：先垫一块纸托，四角不露盒底
-    if (type === 'R2') {
+    // 圆饼：先垫一块纸托，四角不露盒底
+    if (kind === 'round') {
       ctx.fillStyle = 'rgba(90,45,10,0.12)';
       rr(ctx, w * 0.03, h * 0.03 + off * 0.6, w * 0.94, h * 0.94, cell * 0.2);
       ctx.fill();
