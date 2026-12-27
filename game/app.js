@@ -63,6 +63,8 @@
     hit: function (id, x, y, w, h) { this.hits.push({ id: id, x: x, y: y, w: w, h: h }); },
   };
   P.audio.setEnabled(app.progress.sound);
+  // 调试：地址带 ?all 时解锁全部订单，方便直接查看后面的关卡
+  if (P.queryFlag('all')) app.progress.unlocked = Progress.MAX_LEVEL - 1;
 
   function sfx(name) {
     P.audio.play(name);
@@ -532,6 +534,8 @@
   }
 
   refit();
+  // 位图点心：逐张加载，就绪后 art.js 改画位图；加载前和没出图的类型继续用矢量占位
+  P.images.load(Art.BITMAPS, Art.setBitmap);
   // 调试句柄：仅在地址带 ?debug 时暴露，供自动化验证读取状态
   if (P.queryFlag('debug')) globalThis.__tbt = app;
   P.requestFrame(frame);

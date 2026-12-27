@@ -1,4 +1,4 @@
-/* 浏览器平台适配层：输入、画面尺寸与安全区、音效合成、存储、震动、生命周期。
+/* 浏览器平台适配层：输入、画面尺寸与安全区、音效合成、存储、震动、生命周期、位图加载。
  * 所有浏览器专属能力只出现在这里；移植到小游戏平台时替换本文件。 */
 (function () {
   'use strict';
@@ -196,6 +196,19 @@
     };
   }
 
+  // 位图点心：每张加载完就回调 done(type, image)。加载失败的跳过，Art 层会回退到矢量占位
+  function createImages() {
+    return {
+      load: function (sources, done) {
+        Object.keys(sources).forEach(function (type) {
+          const img = new root.Image();
+          img.onload = function () { done(type, img); };
+          img.src = sources[type];
+        });
+      },
+    };
+  }
+
   function createPlatform(canvas) {
     return {
       viewport: createViewport(canvas),
@@ -204,6 +217,7 @@
       storage: createStorage(),
       haptics: createHaptics(),
       lifecycle: createLifecycle(),
+      images: createImages(),
       requestFrame: function (fn) { root.requestAnimationFrame(fn); },
       now: function () { return (root.performance && root.performance.now) || Date.now(); },
       queryFlag: function (name) { return String(root.location && root.location.search || '').indexOf(name) >= 0; },

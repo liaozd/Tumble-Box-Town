@@ -1,6 +1,7 @@
-/* 点心占位绘制：唯一的美术入口。换正式美术时只改这个文件，保持 drawPastry 的签名不变。
+/* 点心绘制：唯一的美术入口。换正式美术时只改这个文件，保持 drawPastry 的签名不变。
  * drawPastry(ctx, type, rot, cell, opts) 在当前坐标系下绘制，包围盒左上角为 (0,0)。
- * 每块点心画成一条连续的平滑轮廓（圆 / 圆角方 / 圆角长条），不逐格画方块。
+ * BITMAPS 里登记了的点心画位图；位图还没加载到、或没出图的类型，回退到矢量占位。
+ * 矢量占位把每块点心画成一条连续的平滑轮廓（圆 / 圆角方 / 圆角长条），不逐格画方块。
  * opts.shadow 为 true 时带接触阴影；opts.alpha 为整体透明度。 */
 (function () {
   'use strict';
@@ -20,6 +21,22 @@
   };
   // 圆饼垫的纸托
   const CUP = '#e4cd98';
+
+  // 位图点心：type → 图片路径（相对仓库根目录）。按 rot0 朝向、包围盒比例出图，透明底。
+  // 路径由 build.js 构建时内联成 data URL，dist 仍是单文件；
+  // 加载在 game/platform/，每张就绪后经 setBitmap 注入。
+  const BITMAPS = {
+    R3: 'game/art/pastries/512/R3_jujube-flower.webp',
+    I3: 'game/art/pastries/512/I3_ox-tongue.webp',
+  };
+  // 出图时主体四周留了安全边，整体放大一点让主体贴住格子
+  const BITMAP_SCALE = 1.12;
+  const images = {};
+
+  // 平台层加载到位图后调用；传 null 撤掉，回到矢量占位
+  function setBitmap(type, img) {
+    images[type] = img;
+  }
 
   function rr(ctx, x, y, w, h, r) {
     r = Math.min(r, w / 2, h / 2);
@@ -60,6 +77,24 @@
     return { w: w, h: h };
   }
 
+  // 位图按 rot0 出图：绕包围盒中心顺时针转 rot 个 90°，画进当前朝向的包围盒。
+  // 落影靠 canvas 投影：先半透明画一遍，再不透明画本体把它盖住，只留下投影
+  function drawBitmap(ctx, type, rot, cell, w, h, off, opts) {
+    const k = ((rot % 4) + 4) % 4;
+    const bw = (k % 2 ? h : w) * BITMAP_SCALE;
+    const bh = (k % 2 ? w : h) * BITMAP_SCALE;
+    ctx.translate(w / 2, h / 2);
+    if (k) ctx.rotate((k * Math.PI) / 2);
+    ctx.save();
+    ctx.globalAlpha *= opts.shadow ? 0.5 : 0.16;
+    ctx.shadowColor = '#5a2d0a';
+    ctx.shadowBlur = cell * 0.2;
+    ctx.shadowOffsetY = off + 2 + (opts.shadow ? cell * 0.09 : 0);
+    ctx.drawImage(images[type], -bw / 2, -bh / 2, bw, bh);
+    ctx.restore();
+    ctx.drawImage(images[type], -bw / 2, -bh / 2, bw, bh);
+  }
+
   function drawPastry(ctx, type, rot, cell, opts) {
     opts = opts || {};
     const pal = PALETTE[type] || PALETTE.S1;
@@ -80,6 +115,12 @@
       ctx.fillStyle = CUP;
       rr(ctx, w * 0.03, h * 0.03, w * 0.94, h * 0.94, cell * 0.2);
       ctx.fill();
+    }
+
+    if (images[type]) {
+      drawBitmap(ctx, type, rot, cell, w, h, off, opts);
+      ctx.restore();
+      return;
     }
 
     // 落影
@@ -165,7 +206,7 @@
     return (PALETTE[type] || PALETTE.S1)[1];
   }
 
-  const api = { PALETTE: PALETTE, drawPastry: drawPastry, drawGhost: drawGhost, silhouette: silhouette, crumbColor: crumbColor, rr: rr };
+  const api = { PALETTE: PALETTE, BITMAPS: BITMAPS, BITMAP_SCALE: BITMAP_SCALE, setBitmap: setBitmap, drawPastry: drawPastry, drawGhost: drawGhost, silhouette: silhouette, crumbColor: crumbColor, rr: rr };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   if (typeof globalThis !== 'undefined') Object.assign(globalThis.TBT = globalThis.TBT || {}, { Art: api });
 })();
